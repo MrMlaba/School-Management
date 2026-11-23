@@ -11,6 +11,7 @@ const path     = require('path');
 const crypto   = require('crypto');
 const pool     = require('../db');
 const { inClass, gradeInt } = require('../classScope');
+const { trackAi } = require('../metrics');
 
 // ── File extraction helpers ───────────────────────────────────────────────────
 async function extractText(buffer, mimetype) {
@@ -89,7 +90,12 @@ function parseAIResponse(raw) {
   return JSON.parse(jsonStr);
 }
 
-async function callGroq({ system, user }) {
+// Every provider call goes through these two wrappers, so each one (including
+// fallbacks and retries in generateQuizAI) is timed and counted for monitoring.
+const callGroq   = (prompt) => trackAi('groq',   'quiz', () => requestGroq(prompt));
+const callGemini = (prompt) => trackAi('gemini', 'quiz', () => requestGemini(prompt));
+
+async function requestGroq({ system, user }) {
   const KEY = process.env.GROQ_API_KEY;
   if (!KEY) throw new Error('GROQ_API_KEY not set');
   const temp = 0.55 + Math.random() * 0.35;
@@ -119,7 +125,7 @@ async function callGroq({ system, user }) {
   return data.choices?.[0]?.message?.content || '';
 }
 
-async function callGemini({ system, user }) {
+async function requestGemini({ system, user }) {
   const KEY = process.env.GEMINI_API_KEY;
   if (!KEY) throw new Error('GEMINI_API_KEY not set');
   const temp       = 0.65 + Math.random() * 0.35;

@@ -1,0 +1,12 @@
+# Loads every dashboard JSON file in /var/lib/grafana/dashboards
+# (= monitoring/grafana/dashboards in this repo) into a "School Platform" folder.
+apiVersion: 1
+
+providers:
+  - name: school-platform
+    folder: School Platform
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false   # edit the JSON file in git, not in the UI
+    options:
+      path: /var/lib/grafana/dashboards

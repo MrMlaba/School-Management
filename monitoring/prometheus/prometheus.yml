@@ -1,0 +1,25 @@
+# Prometheus works by *pulling*: every scrape_interval it calls each target's
+# /metrics URL and stores the numbers it gets back as time series.
+
+global:
+  scrape_interval: 15s      # how often to scrape
+  evaluation_interval: 15s  # how often to check the alert rules
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: school-backend
+    metrics_path: /metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics_token
+    static_configs:
+      # The backend running on your PC (PORT=5051 in backend/.env).
+      - targets: ["host.docker.internal:5051"]
+
+  # Prometheus' own health metrics — handy for checking it's working at all.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

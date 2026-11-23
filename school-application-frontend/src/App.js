@@ -34,6 +34,7 @@ import SystemTeamPage         from './pages/system/SystemTeamPage';
 import SystemSchoolSetup      from './pages/system/SystemSchoolSetup';
 import SystemSchoolTeachers   from './pages/system/SystemSchoolTeachers';
 import SystemSchoolTimetable  from './pages/system/SystemSchoolTimetable';
+import SystemMonitoringPage   from './pages/system/SystemMonitoringPage';
 import SystemProtectedRoute from './components/system/SystemProtectedRoute';
 import AdminProtectedRoute from './components/AdminProtectedRoute';
 import TeacherProtectedRoute from './components/TeacherProtectedRoute';
@@ -128,6 +129,9 @@ const AppShell = () => {
           } />
           <Route path="/system/logs" element={
             <SystemProtectedRoute><SystemLogsPage /></SystemProtectedRoute>
+          } />
+          <Route path="/system/monitoring" element={
+            <SystemProtectedRoute><SystemMonitoringPage /></SystemProtectedRoute>
           } />
           <Route path="/system/tickets" element={
             <SystemProtectedRoute><SystemTicketsPage /></SystemProtectedRoute>

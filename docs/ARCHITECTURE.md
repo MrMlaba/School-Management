@@ -38,7 +38,7 @@ flowchart TB
             R_TCH["👩‍🏫 /api/teacher<br/>assignments · marks · gradebook<br/>exam scans · materials · AI quizzes"]
             R_STU["🎒 /api/student<br/>timetable · submissions · results<br/>report card · quizzes · class chat"]
             R_PAR["👪 /api/parent<br/>children · reports · announcements · events"]
-            R_SYS["🛡️ /api/system<br/>schools · admins · team · logs<br/>tickets · health · AI assistant"]
+            R_SYS["🛡️ /api/system<br/>schools · admins · team · logs<br/>tickets · health · monitoring · AI assistant"]
         end
         subgraph SVC["⚙️ Shared services"]
             direction LR
@@ -48,6 +48,7 @@ flowchart TB
             PARSE["📖 pdf-parse · mammoth<br/>document → text"]
             PDF["📄 Puppeteer + Chromium<br/>report-card PDFs"]
             MIG["🔄 node-pg-migrate<br/>runs on boot"]
+            METRICS["📈 metrics.js<br/>Prometheus counters · /metrics"]
         end
         PIPE --> ROUTES --> SVC
     end
@@ -65,14 +66,20 @@ flowchart TB
 
     subgraph EXT["🔌 External APIs"]
         direction LR
-        GROQ["🤖 Groq<br/>Llama 3.1 8B — quiz generation<br/>Llama 3.3 70B — system AI chat"]
+        GROQ["🤖 Groq<br/>gpt-oss-20b — quiz generation<br/>gpt-oss-120b — system AI chat"]
         GEM["✨ Google Gemini 1.5 Flash<br/>quiz generation, takes turns with Groq"]
         RESEND["✉️ Resend<br/>transactional email"]
     end
 
+    subgraph OBS["📈 Monitoring — free tier"]
+        direction LR
+        GCLOUD["📈 Grafana Cloud<br/>hosted Prometheus + Grafana<br/>scrapes every 60 s · 14-day history"]
+        LOCALMON["🐳 Local Prometheus + Grafana<br/>docker compose in monitoring/"]
+    end
+
     subgraph DEVOPS["🛠️ Delivery"]
         direction LR
-        GH["🐙 GitHub repo"] --> CI["✅ GitHub Actions CI<br/>FE: build + Jest tests<br/>BE: node --check + boot on fresh postgres:16"]
+        GH["🐙 GitHub repo"] --> CI["✅ GitHub Actions CI<br/>FE: build + Jest tests<br/>BE: node --check + unit tests<br/>+ boot on fresh postgres:16 + /metrics check"]
         GH -. "auto-deploy" .-> VDEP["▲ Vercel build"]
         GH -. "auto-deploy" .-> RDEP["☁️ Render Docker build"]
     end
@@ -85,6 +92,8 @@ flowchart TB
     ROUTES --> GROQ
     ROUTES --> GEM
     ROUTES --> RESEND
+    GCLOUD -- "🔐 scrape GET /metrics<br/>Bearer METRICS_TOKEN" --> METRICS
+    LOCALMON -. "scrape (local dev)" .-> METRICS
     VDEP -.-> VERCEL
     RDEP -.-> RENDER
 ```
@@ -99,8 +108,9 @@ flowchart TB
 | ☁️ Backend | Node 20, Express 5, Docker image with Chromium | [`backend/server.js`](../backend/server.js), [`backend/routes/`](../backend/routes/) |
 | 🔐 Auth | JWT with one secret per role, bcrypt, express-rate-limit | [`backend/auth.js`](../backend/auth.js), role guards in each route module |
 | 🐘 Database | PostgreSQL via `pg`, schema managed by node-pg-migrate | [`backend/db-config.js`](../backend/db-config.js), [`backend/migrations/`](../backend/migrations/) |
-| 🤖 AI | Groq (Llama 3.x) and Google Gemini | [`backend/routes/quizRoutes.js`](../backend/routes/quizRoutes.js), [`backend/routes/systemRoutes.js`](../backend/routes/systemRoutes.js) |
+| 🤖 AI | Groq (gpt-oss models) and Google Gemini | [`backend/routes/quizRoutes.js`](../backend/routes/quizRoutes.js), [`backend/routes/systemRoutes.js`](../backend/routes/systemRoutes.js) |
 | ✉️ Email | Resend | [`backend/server.js`](../backend/server.js) |
+| 📈 Monitoring | prom-client, Prometheus, Grafana (Cloud free tier + local Docker) | [`backend/metrics.js`](../backend/metrics.js), [`monitoring/`](../monitoring/), System Admin → Monitoring |
 | ✅ CI | GitHub Actions | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 
 ## Authentication
@@ -134,6 +144,7 @@ Each role has its own login route, signing secret and sessionStorage key. A toke
 - **The backend runs in Docker.** Puppeteer needs a real Chromium to turn HTML report cards into PDFs, and the Dockerfile installs it from Debian's package repository.
 - **Migrations run on boot.** `app.listen()` starts before migrations finish, so the `dbReady` gate returns 503 until they're done. This avoids a startup race that once caused an outage.
 - **CI rebuilds the database from scratch.** The backend job runs every migration against an empty `postgres:16` and waits for `/api/schools` to respond. That's the same path used to rebuild if the production database is ever lost.
+- **Monitoring uses pull-based metrics.** The backend only counts and exposes numbers at a token-protected `/metrics`. Prometheus (Grafana Cloud in production) pulls them on a schedule and keeps the history. Labels hold route *patterns*, never IDs, which keeps the series count low enough for the free tier. See [`monitoring/README.md`](../monitoring/README.md).
 - **Class membership has one definition.** [`backend/classScope.js`](../backend/classScope.js) is the only place that decides whether a student is in a class. Teacher lists, attendance, gradebooks and student visibility all use it.
 
 ## Local development

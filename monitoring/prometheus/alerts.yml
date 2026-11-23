@@ -1,0 +1,55 @@
+# Alert rules — Prometheus evaluates these every 15 s and shows them under
+# http://localhost:9090/alerts (Inactive → Pending → Firing). Nothing is sent
+# anywhere locally; on Grafana Cloud the same expressions can be turned into
+# alerts that email you (see monitoring/README.md).
+#
+# `for:` means the condition must stay true that long before the alert fires,
+# so one slow request or a single blip doesn't wake anybody up.
+
+groups:
+  - name: school-backend
+    rules:
+      - alert: BackendDown
+        expr: up{job="school-backend"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus can't scrape the backend's /metrics"
+          description: "Either the server is down, or METRICS_TOKEN differs between backend/.env and monitoring/.env (that shows as a 401 under Status → Targets)."
+
+      - alert: DatabaseNotReady
+        expr: app_db_ready == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Migrations haven't finished — the API is answering 503"
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum(rate(http_requests_total{status_code=~"5.."}[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+          and sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5% of requests are failing with a server error"
+
+      - alert: SlowResponses
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "95th-percentile response time is above 2 seconds"
+
+      - alert: DatabasePoolExhausted
+        expr: db_pool_connections{state="waiting"} > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queries are queueing for a database connection"
+
+      - alert: FailedSignInSpike
+        expr: sum(increase(http_requests_total{route=~".*login.*", status_code=~"401|429"}[10m])) > 30
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 30 failed or rate-limited sign-ins in 10 minutes — possible password guessing"

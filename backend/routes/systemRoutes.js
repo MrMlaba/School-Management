@@ -12,6 +12,7 @@ const router = express.Router();
 const pool = require('../db');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const { startAiTimer } = require('../metrics');
 
 const SYSTEM_JWT_SECRET = process.env.SYSTEM_JWT_SECRET;
 if (!SYSTEM_JWT_SECRET) throw new Error('SYSTEM_JWT_SECRET environment variable is required');
@@ -898,11 +899,19 @@ Answer concisely. If asked about specific schools or students, explain you only 
     // with openai/gpt-oss-120b. That model reasons before answering, so without
     // reasoning_effort capped low it can spend the entire max_tokens budget on
     // hidden reasoning and return empty content for a quick Q&A widget like this.
-    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${GROQ_KEY}` },
-      body: JSON.stringify({ model: 'openai/gpt-oss-120b', messages, max_tokens: 400, temperature: 0.5, reasoning_effort: 'low' }),
-    });
+    const aiDone = startAiTimer('groq', 'admin_chat');
+    let groqRes;
+    try {
+      groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${GROQ_KEY}` },
+        body: JSON.stringify({ model: 'openai/gpt-oss-120b', messages, max_tokens: 400, temperature: 0.5, reasoning_effort: 'low' }),
+      });
+    } catch (fetchErr) {
+      aiDone('error');
+      throw fetchErr;
+    }
+    aiDone(groqRes.ok ? 'success' : groqRes.status === 429 ? 'rate_limited' : 'error');
 
     if (!groqRes.ok) {
       const err = await groqRes.text();

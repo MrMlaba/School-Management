@@ -25,6 +25,7 @@ const systemSchoolMgmtRoutes  = require('./routes/systemSchoolMgmtRoutes');
 const eventsRoutes     = require('./routes/eventsRoutes');
 const { teacherQuizRouter, studentQuizRouter } = require('./routes/quizRoutes');
 const chatRoutes       = require('./routes/chatRoutes');
+const metrics          = require('./metrics');
 
 const app  = express();
 const PORT = process.env.PORT || 8080;
@@ -37,6 +38,14 @@ const TOKEN_EXPIRY      = '8h';
 // Without this, express-rate-limit throws ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
 // and BLOCKS requests. This was silently preventing writes from reaching the DB.
 app.set('trust proxy', 1);
+
+// ─── Monitoring (see metrics.js) ──────────────────────────────────────────────
+// Registered first so every request is timed, including ones that CORS, the
+// readiness gate, a rate limiter or an auth guard reject further down. /metrics
+// sits above the readiness gate on purpose: "still starting up" is exactly when
+// you want to be able to see what the server is doing.
+app.use(metrics.httpMetrics);
+app.get('/metrics', metrics.metricsHandler);
 
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 // Explicit origins (comma-separated) win first; ALLOWED_ORIGINS should list the
@@ -147,6 +156,10 @@ app.get('/api/system/health', requireSystemAdmin, async (req, res) => {
     checkedAt: new Date().toISOString(),
   });
 });
+
+// GET /api/system/monitoring — live metrics + the last hour of history for the
+// System Admin "Monitoring" page. Built from the same counters /metrics exposes.
+app.get('/api/system/monitoring', requireSystemAdmin, metrics.monitoringSummaryHandler(pool));
 
 // GET /api/system/errors — recent unhandled server errors, for the health panel.
 // Only unhandled/crash-level errors land here (see the global error handler near
@@ -1104,10 +1117,15 @@ async function sendStatusEmail(to, applicantName, school, status) {
     ? `Thank you for your interest in <strong>${school}</strong>. After careful consideration, we regret that your application was unsuccessful.<br><br><a href="${portalLink}" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">Explore Other Schools</a>`
     : `Your application to <strong>${school}</strong> has been updated.<br><br><a href="${portalLink}/check-status" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">Check Status</a>`;
   const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#f4f6f8;font-family:Arial,sans-serif;"><table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;padding:40px 0;"><tr><td align="center"><table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;overflow:hidden;"><tr><td style="background:#1a73e8;padding:32px 40px;text-align:center;"><h1 style="margin:0;color:#fff;font-size:22px;">School Application System</h1><p style="margin:6px 0 0;color:#d0e8ff;font-size:14px;">${school}</p></td></tr><tr><td style="padding:40px;"><p style="margin:0 0 16px;font-size:16px;color:#333;">Dear <strong>${applicantName || 'Applicant'}</strong>,</p><div style="font-size:15px;color:#444;line-height:1.7;">${message}</div><hr style="border:none;border-top:1px solid #eee;margin:32px 0;"><p style="margin:0;font-size:13px;color:#888;">This is an automated message — please do not reply.</p></td></tr></table></td></tr></table></body></html>`;
+  // The Resend SDK doesn't throw when sending fails: it resolves with
+  // { error } instead, so the catch below only sees unexpected crashes.
   try {
-    await resend.emails.send({ from: FROM_EMAIL, to, subject, html });
+    const { error } = await resend.emails.send({ from: FROM_EMAIL, to, subject, html });
+    if (error) console.error('Error sending email:', error);
+    metrics.recordEmail(!error);
   } catch (err) {
     console.error('Error sending email:', err);
+    metrics.recordEmail(false);
   }
 }
 
@@ -1524,6 +1542,7 @@ app.get('/api/students', requireSchoolAdmin, async (req, res) => {
 // that already catch their own errors and return a 4xx/5xx never reach this.
 app.use((err, req, res, next) => {
   console.error('[unhandled error]', err);
+  metrics.recordUnhandledError();
   pool.query(
     'INSERT INTO system_errors (method, path, message, stack) VALUES ($1,$2,$3,$4)',
     [req.method, req.originalUrl, err.message, err.stack]
@@ -1536,11 +1555,15 @@ app.use((err, req, res, next) => {
 // by the readiness gate above until the migrations below resolve.
 app.listen(PORT, '0.0.0.0', () => console.log(`Backend running on http://localhost:${PORT}`));
 
+metrics.trackPool(pool);
+metrics.startSampler();
+
 // Run pending migrations after — non-blocking for the port bind, but the app
 // won't serve real traffic until this finishes (or logs why it never will).
 runMigrations()
   .then(() => {
     dbReady = true;
+    metrics.markDbReady();
     console.log('✅ Migrations applied — accepting traffic');
   })
   .catch(err => {

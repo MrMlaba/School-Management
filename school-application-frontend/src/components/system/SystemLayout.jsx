@@ -14,6 +14,7 @@ import CheckRoundedIcon             from '@mui/icons-material/CheckRounded';
 import SettingsRoundedIcon          from '@mui/icons-material/SettingsRounded';
 import PeopleAltRoundedIcon         from '@mui/icons-material/PeopleAltRounded';
 import CalendarMonthRoundedIcon     from '@mui/icons-material/CalendarMonthRounded';
+import MonitorHeartRoundedIcon      from '@mui/icons-material/MonitorHeartRounded';
 import API_BASE from '../../config';
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
@@ -67,6 +68,7 @@ const NAV_MAIN = [
   { label: 'Schools',   path: '/system/schools',   Icon: SchoolRoundedIcon },
   { label: 'Admins',    path: '/system/admins',    Icon: ManageAccountsRoundedIcon },
   { label: 'Audit Log', path: '/system/logs',      Icon: HistoryRoundedIcon },
+  { label: 'Monitoring', path: '/system/monitoring', Icon: MonitorHeartRoundedIcon },
 ];
 const NAV_PINNED = [
   { label: 'Tickets', path: '/system/tickets', Icon: SupportAgentRoundedIcon, badge: true },
@@ -318,7 +320,7 @@ const SystemLayout = ({ title, subtitle, selectedSchoolId, selectedSchoolName, o
             <Typography sx={{ fontFamily: FONT, fontWeight: 700, fontSize: '0.82rem', color: INK }}>{title}</Typography>
             {subtitle && (
               <>
-                <Box sx={{ width: 1, height: 14, bgcolor: BORDER }} />
+                <Box sx={{ width: '1px', height: 14, bgcolor: BORDER }} />
                 <Typography sx={{ fontFamily: FONT, fontSize: '0.7rem', color: INK_FAINT }}>{subtitle}</Typography>
               </>
             )}

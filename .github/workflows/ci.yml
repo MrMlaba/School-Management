@@ -86,6 +86,7 @@ jobs:
       TEACHER_JWT_SECRET: ci-only-not-a-real-secret
       PARENT_JWT_SECRET: ci-only-not-a-real-secret
       RESEND_API_KEY: ci-only-not-a-real-key
+      METRICS_TOKEN: ci-only-not-a-real-token
     steps:
       - uses: actions/checkout@v4
 
@@ -103,6 +104,11 @@ jobs:
       - name: Syntax-check every file
         run: find . -name "*.js" -not -path "./node_modules/*" -print0 | xargs -0 -n1 node --check
 
+      # Unit tests (Node's built-in runner — backend/test/*.test.js). Fast and
+      # needs no database, so it runs before the slower boot check below.
+      - name: Unit tests
+        run: npm test
+
       # The real test: start the app exactly like Render would, against a
       # brand-new, empty database, and confirm it actually finishes booting.
       # This runs every migration in order from scratch — the same "full
@@ -117,6 +123,25 @@ jobs:
           for i in $(seq 1 30); do
             if curl -sf http://localhost:8080/api/schools > /dev/null; then
               echo "Server is up and answering requests."
+
+              # Monitoring: /metrics must refuse anonymous scrapers...
+              status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/metrics)
+              if [ "$status" != "401" ]; then
+                echo "/metrics without a token answered $status — expected 401."
+                kill $SERVER_PID
+                exit 1
+              fi
+              # ...and serve Prometheus data to one with the right token.
+              # (saved to a file first: piping curl straight into `grep -q` can
+              # fail at random, because grep exits early and curl's pipe breaks)
+              curl -sf -H "Authorization: Bearer $METRICS_TOKEN" http://localhost:8080/metrics -o /tmp/metrics.txt || true
+              if ! grep -q '^http_requests_total{' /tmp/metrics.txt 2>/dev/null; then
+                echo "/metrics with the token didn't return http_requests_total."
+                kill $SERVER_PID
+                exit 1
+              fi
+              echo "/metrics is protected and serving Prometheus data."
+
               kill $SERVER_PID
               exit 0
             fi

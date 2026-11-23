@@ -1,0 +1,65 @@
+# Local Prometheus + Grafana for the School Platform backend.
+#
+#   1. Put the same METRICS_TOKEN in backend/.env and in monitoring/.env
+#      (copy monitoring/.env.example → monitoring/.env).
+#   2. Start the backend as usual (it listens on localhost:5051).
+#   3. From this folder:  docker compose up -d
+#
+#   Prometheus → http://localhost:9090   (Status → Targets should show "UP")
+#   Grafana    → http://localhost:3001   (admin / GRAFANA_ADMIN_PASSWORD)
+#   (host ports are PROMETHEUS_PORT / GRAFANA_PORT in monitoring/.env)
+#
+# Both are bound to 127.0.0.1 so they're reachable only from this PC.
+# Prometheus has no login of its own, so it shouldn't be visible to the network.
+#
+# Stop with `docker compose down` (add -v to also delete the stored metrics).
+
+name: school-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    configs:
+      # The scrape token reaches Prometheus as a file built from monitoring/.env,
+      # so it is never written into prometheus.yml or committed to git.
+      - source: metrics_token
+        target: /etc/prometheus/metrics_token
+    extra_hosts:
+      # Lets the container reach the backend running on your PC (Docker Desktop
+      # provides this name already; this line makes it work on Linux too).
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:11.5.2
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000" # 3000 is taken by the React dev server
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+configs:
+  metrics_token:
+    content: ${METRICS_TOKEN:?Set METRICS_TOKEN in monitoring/.env (same value as backend/.env)}
+
+volumes:
+  prometheus-data:
+  grafana-data:
