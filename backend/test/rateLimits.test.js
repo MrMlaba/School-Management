@@ -10,11 +10,16 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 
-process.env.JWT_SECRET         ||= 'test-school-admin-secret';
-process.env.STUDENT_JWT_SECRET ||= 'test-student-secret';
-process.env.TEACHER_JWT_SECRET ||= 'test-teacher-secret';
-process.env.SYSTEM_JWT_SECRET  ||= 'test-system-secret';
-process.env.PARENT_JWT_SECRET  ||= 'test-parent-secret';
+// Always set our own, five DIFFERENT secrets. These tests check that a token
+// is recognised by the secret that signed it, which only works when each role's
+// secret is different. CI sets all five to the same dummy value, so we can't
+// rely on whatever the environment already has. (Each test file runs in its
+// own process, so this doesn't affect any other test.)
+process.env.JWT_SECRET         = 'test-school-admin-secret';
+process.env.STUDENT_JWT_SECRET = 'test-student-secret';
+process.env.TEACHER_JWT_SECRET = 'test-teacher-secret';
+process.env.SYSTEM_JWT_SECRET  = 'test-system-secret';
+process.env.PARENT_JWT_SECRET  = 'test-parent-secret';
 
 const limits = require('../rateLimits');
 
