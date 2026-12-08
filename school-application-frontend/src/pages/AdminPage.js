@@ -329,19 +329,39 @@ const AdminPage = () => {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ status, comment }),
       });
-      if (handleUnauthorized('admin', res)) return;
+      if (handleUnauthorized('admin', res)) return { ok: false };
+      const data = await res.json().catch(() => ({}));
+      // The status is saved even when the email to the applicant fails, so the
+      // admin needs to know the applicant hasn't been told.
+      const emailError = res.ok && data.email && !data.email.sent ? data.email.error : null;
       if (dialogOpen) { setDialogOpen(false); setSelectedApp(null); }
       if (!silent) await fetchApplications();
-      if (!silent && res.ok)  setSnackbar({ open: true, message: `Application ${status}`, severity: 'success' });
-      else if (!silent)       setSnackbar({ open: true, message: 'Failed to update application', severity: 'error' });
+      if (!silent) {
+        if (!res.ok)         setSnackbar({ open: true, message: 'Failed to update application', severity: 'error' });
+        else if (emailError) setSnackbar({ open: true, message: `Application ${status}, but the applicant wasn't emailed: ${emailError}. Please let them know another way.`, severity: 'warning' });
+        else                 setSnackbar({ open: true, message: `Application ${status}`, severity: 'success' });
+      }
+      return { ok: res.ok, emailError };
     } catch {
       if (!silent) setSnackbar({ open: true, message: 'Network error', severity: 'error' });
+      return { ok: false };
     }
   };
 
   const handleBulkAction = async status => {
-    for (const id of selectedIds) await updateStatus(id, status, true);
-    setSnackbar({ open: true, message: `Bulk ${status} complete`, severity: 'success' });
+    let failed = 0, notEmailed = 0, reason = null;
+    for (const id of selectedIds) {
+      const r = await updateStatus(id, status, true);
+      if (!r?.ok) failed += 1;
+      if (r?.emailError) { notEmailed += 1; if (!reason) reason = r.emailError; }
+    }
+    const problems = [
+      failed && `${failed} couldn't be updated`,
+      notEmailed && `${notEmailed} applicant${notEmailed !== 1 ? 's weren\'t' : ' wasn\'t'} emailed (${reason})`,
+    ].filter(Boolean);
+    setSnackbar(problems.length
+      ? { open: true, message: `Bulk ${status} finished, but ${problems.join(' and ')}.`, severity: 'warning' }
+      : { open: true, message: `Bulk ${status} complete`, severity: 'success' });
     setSelectedIds([]);
     await fetchApplications();
   };
@@ -1323,7 +1343,7 @@ const AdminPage = () => {
           </DialogActions>
         </Dialog>
 
-        <Snackbar open={snackbar.open} autoHideDuration={3000} onClose={handleSnackbarClose} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Snackbar open={snackbar.open} autoHideDuration={snackbar.severity === 'success' ? 3000 : 10000} onClose={handleSnackbarClose} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
           <Alert onClose={handleSnackbarClose} severity={snackbar.severity} sx={{ width: '100%' }}>{snackbar.message}</Alert>
         </Snackbar>
       </Box>

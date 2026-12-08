@@ -24,11 +24,11 @@
 
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
-const readline = require('readline');
 const bcrypt = require('bcrypt');
 const { Client } = require('pg');
 const dbConfig = require('../db-config');
 const { runMigrations } = require('../migrate');
+const { askHidden } = require('./ask');
 
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -45,17 +45,6 @@ function describeTarget() {
     }
   }
   return `${dbConfig.database} on ${dbConfig.host}:${dbConfig.port}`;
-}
-
-// Reads a line without echoing what's typed.
-function askHidden(question) {
-  return new Promise(resolve => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    let muted = false;
-    rl._writeToOutput = (s) => { if (!muted || s.includes('\n')) rl.output.write(muted ? '\n' : s); };
-    rl.question(question, answer => { rl.close(); resolve(answer); });
-    muted = true;
-  });
 }
 
 const alreadyHasAdmins = (n) =>

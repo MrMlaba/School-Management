@@ -68,7 +68,7 @@ flowchart TB
         direction LR
         GROQ["🤖 Groq<br/>gpt-oss-20b — quiz generation<br/>gpt-oss-120b — system AI chat"]
         GEM["✨ Google Gemini 1.5 Flash<br/>quiz generation, takes turns with Groq"]
-        RESEND["✉️ Resend<br/>transactional email"]
+        RESEND["✉️ Gmail API<br/>application status emails<br/>(Resend if a domain is verified)"]
     end
 
     subgraph OBS["📈 Monitoring — free tier"]
@@ -109,7 +109,7 @@ flowchart TB
 | 🔐 Auth | JWT with one secret per role, bcrypt, express-rate-limit | [`backend/auth.js`](../backend/auth.js), [`backend/rateLimits.js`](../backend/rateLimits.js), role guards in each route module |
 | 🐘 Database | PostgreSQL via `pg`, schema managed by node-pg-migrate | [`backend/db-config.js`](../backend/db-config.js), [`backend/migrations/`](../backend/migrations/) |
 | 🤖 AI | Groq (gpt-oss models) and Google Gemini | [`backend/routes/quizRoutes.js`](../backend/routes/quizRoutes.js), [`backend/routes/systemRoutes.js`](../backend/routes/systemRoutes.js) |
-| ✉️ Email | Resend | [`backend/server.js`](../backend/server.js) |
+| ✉️ Email | Gmail API over HTTPS (Resend also supported) | [`backend/email.js`](../backend/email.js), [`backend/gmailSender.js`](../backend/gmailSender.js), [`backend/statusEmail.js`](../backend/statusEmail.js), setup in [`docs/EMAIL.md`](EMAIL.md) |
 | 📈 Monitoring | prom-client, Prometheus, Grafana (Cloud free tier + local Docker) | [`backend/metrics.js`](../backend/metrics.js), [`monitoring/`](../monitoring/), System Admin → Monitoring |
 | ✅ CI | GitHub Actions | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 
@@ -141,6 +141,7 @@ Each role has its own login route, signing secret and sessionStorage key. A toke
 ## Design decisions
 
 - **Files are stored in Postgres, not on disk.** Render's filesystem is wiped on every deploy, so uploads are kept as BYTEA in the database. The `backend/uploads/` folder is legacy.
+- **Email goes over HTTPS: the Gmail API (or Resend, given a verified domain).** Render's free plan blocks the SMTP ports, so ordinary mail servers can't be used from it. A failed email never undoes the action that triggered it; the admin is told instead. See [`docs/EMAIL.md`](EMAIL.md).
 - **The backend runs in Docker.** Puppeteer needs a real Chromium to turn HTML report cards into PDFs, and the Dockerfile installs it from Debian's package repository.
 - **Migrations run on boot.** `app.listen()` starts before migrations finish, so the `dbReady` gate returns 503 until they're done. This avoids a startup race that once caused an outage.
 - **CI rebuilds the database from scratch.** The backend job runs every migration against an empty `postgres:16` and waits for `/api/schools` to respond. That's the same path used to rebuild if the production database is ever lost.

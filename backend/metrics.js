@@ -142,7 +142,7 @@ const unhandledErrors = new client.Counter({
 
 const emailsSent = new client.Counter({
   name: 'emails_sent_total',
-  help: 'Transactional emails attempted through Resend, by outcome',
+  help: 'Transactional emails attempted (through Gmail or Resend), by outcome',
   labelNames: ['outcome'],
   registers: [register],
 });

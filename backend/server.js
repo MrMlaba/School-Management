@@ -26,7 +26,8 @@ const { teacherQuizRouter, studentQuizRouter } = require('./routes/quizRoutes');
 const chatRoutes       = require('./routes/chatRoutes');
 const metrics          = require('./metrics');
 const limits           = require('./rateLimits');
-const { buildStatusEmail } = require('./statusEmail');
+const { buildStatusEmail, escapeHtml } = require('./statusEmail');
+const email            = require('./email');
 
 const app  = express();
 const PORT = process.env.PORT || 8080;
@@ -145,6 +146,38 @@ app.get('/api/system/health', requireSystemAdmin, async (req, res) => {
 // GET /api/system/monitoring — live metrics + the last hour of history for the
 // System Admin "Monitoring" page. Built from the same counters /metrics exposes.
 app.get('/api/system/monitoring', requireSystemAdmin, metrics.monitoringSummaryHandler(pool));
+
+// GET /api/system/email — is email set up? Shown on the Monitoring page.
+app.get('/api/system/email', requireSystemAdmin, (req, res) => {
+  const { service } = email.emailService();
+  res.json({
+    configured: Boolean(service),
+    service: service || null,          // 'Gmail' | 'Resend' | null
+    from: email.senderAddress(),
+    warning: email.emailSetupWarning(),
+  });
+});
+
+// POST /api/system/email/test { to } — sends a short test email, so the setup
+// can be checked in production without creating a fake application.
+app.post('/api/system/email/test', requireSystemAdmin, limits.testEmail, async (req, res) => {
+  const to = String(req.body?.to || '').trim();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to)) {
+    return res.status(400).json({ sent: false, error: 'Enter one valid email address.' });
+  }
+  const sentBy = escapeHtml(req.sysAdmin.username);
+  const result = await email.sendEmail({
+    to,
+    subject: 'Test email from the School Platform',
+    html: `<p>This is a test email from the School Platform, sent by system admin <strong>${sentBy}</strong>.</p>`
+        + '<p>If you can read this, emails to applicants are being delivered.</p>',
+  });
+  await logAudit(pool, {
+    actor: req.sysAdmin.username, actorRole: 'system_admin', action: 'SEND_TEST_EMAIL',
+    target: to, detail: result.sent ? 'sent' : `not sent: ${result.error}`,
+  });
+  res.json({ ...result, from: email.senderAddress() });
+});
 
 // GET /api/system/errors — recent unhandled server errors, for the health panel.
 // Only unhandled/crash-level errors land here (see the global error handler near
@@ -1084,27 +1117,14 @@ app.post('/api/exams/upload', requireTeacher, upload.single('file'), async (req,
 });
 
 // ─── Email helper ─────────────────────────────────────────────────────────────
-const { Resend } = require('resend');
-const resend     = new Resend(process.env.RESEND_API_KEY);
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'noreply@yourschoolapp.co.za';
-
-// Built in statusEmail.js (which escapes names and school names into the HTML).
-async function sendStatusEmail(to, applicantName, schoolName, status, referenceCode) {
-  if (!to) return;
+// The email is built in statusEmail.js (which escapes names into the HTML) and
+// sent by email.js. Never throws: resolves to { sent: true } or { sent: false, error }.
+function sendStatusEmail(to, applicantName, schoolName, status, referenceCode) {
   const { subject, html } = buildStatusEmail({
     applicantName, schoolName, status, referenceCode,
     portalLink: process.env.FRONTEND_URL || 'https://school-application.vercel.app',
   });
-  // The Resend SDK doesn't throw when sending fails: it resolves with
-  // { error } instead, so the catch below only sees unexpected crashes.
-  try {
-    const { error } = await resend.emails.send({ from: FROM_EMAIL, to, subject, html });
-    if (error) console.error('Error sending email:', error);
-    metrics.recordEmail(!error);
-  } catch (err) {
-    console.error('Error sending email:', err);
-    metrics.recordEmail(false);
-  }
+  return email.sendEmail({ to, subject, html });
 }
 
 // ─── DB row → camelCase mapper ────────────────────────────────────────────────
@@ -1425,8 +1445,10 @@ app.patch('/api/applications/:id', requireSchoolAdmin, async (req, res) => {
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Application not found' });
     await logAudit(pool, { actor: req.admin.username, actorRole: 'school_admin', action: `${status.toUpperCase()}_APPLICATION`, target: `${rows[0].first_name} ${rows[0].last_name}`, school: rows[0].school, schoolId: req.admin.schoolId });
-    sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, status, rows[0].reference_code);
-    res.json({ success: true, application: toApp(rows[0]) });
+    // Waited for (at most 10 s) so the admin is told if the applicant wasn't
+    // emailed. The status change is already saved either way.
+    const emailResult = await sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, status, rows[0].reference_code);
+    res.json({ success: true, application: toApp(rows[0]), email: emailResult });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
@@ -1445,6 +1467,8 @@ app.patch('/api/applications/:id/accept', async (req, res) => {
       [id, referenceCode]
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Application not found, already accepted, or not approved yet' });
+    // Not waited for: the applicant is looking at the confirmation on screen,
+    // so the email is a copy. Failures are logged and counted in monitoring.
     sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, 'accepted', rows[0].reference_code);
     res.json({ success: true, application: toApp(rows[0]) });
   } catch (err) {
@@ -1597,6 +1621,10 @@ app.use((err, req, res, next) => {
 // Listen immediately — Render needs fast response. Requests are held off
 // by the readiness gate above until the migrations below resolve.
 app.listen(PORT, '0.0.0.0', () => console.log(`Backend running on http://localhost:${PORT}`));
+
+// Say so loudly at startup if emails can't go out (shows in Render's logs).
+const emailWarning = email.emailSetupWarning();
+if (emailWarning) console.warn(`⚠️  ${emailWarning}`);
 
 metrics.trackPool(pool);
 metrics.startSampler();

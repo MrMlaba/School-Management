@@ -132,8 +132,15 @@ async function main() {
       DATABASE_URL: '',                         // empty = use the PG* vars below, never a hosted DB
       PGDATABASE: TEST_DB,
       PORT: String(API_PORT),
-      RESEND_API_KEY: 're_e2e_dummy_not_a_real_key', // emails are attempted and fail — nothing is sent
-      RESEND_FROM_EMAIL: 'noreply@example.com',
+      // Email goes the real Gmail route with fake credentials: Google refuses
+      // the sign-in, so every email is attempted and nothing is sent.
+      GMAIL_CLIENT_ID: 'e2e-not-real.apps.googleusercontent.com',
+      GMAIL_CLIENT_SECRET: 'e2e-not-real',
+      GMAIL_REFRESH_TOKEN: 'e2e-not-real',
+      GMAIL_SENDER: 'e2e-sender@example.com',
+      // Set to empty so the real Resend key in backend/.env isn't picked up.
+      RESEND_API_KEY: '',
+      RESEND_FROM_EMAIL: '',
       METRICS_TOKEN: 'e2e-metrics-token',
       METRICS_ENV: 'e2e',
       FRONTEND_URL: FE_URL,

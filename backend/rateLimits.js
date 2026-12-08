@@ -110,10 +110,27 @@ const applicantLookup = rateLimit({
   message: { success: false, message: 'Too many lookup attempts. Try again in 15 minutes.' },
 });
 
+// ── System Admin → "Send test email" ─────────────────────────────────────────
+// Email services cap sends per day (Gmail about 500, Resend's free plan 100),
+// shared with the real applicant emails, so a stuck or repeatedly clicked test
+// button mustn't use them up.
+// The route sits behind requireSystemAdmin, so the token is always verified here.
+const testEmail = rateLimit({
+  windowMs: 60 * MINUTE,
+  limit: 10,
+  keyGenerator: (req) => {
+    const actor = actorFromToken(req);
+    return actor ? `person:${actor.role}:${actor.id}` : ipKey(req);
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { sent: false, error: 'That\'s 10 test emails this hour. Try again later.' },
+});
+
 module.exports = {
   actorFromToken,
   generalApi,
   studentSignIn, teacherSignIn, parentSignIn, schoolAdminSignIn, systemAdminSignIn,
-  applicantLookup,
+  applicantLookup, testEmail,
   PER_PERSON_PER_15_MIN, PER_ANONYMOUS_IP_PER_15_MIN,
 };

@@ -26,7 +26,8 @@ export async function runUiSmoke({ puppeteer, feUrl, apiUrl, outDir, ctx, sysCre
   const ROLES = [
     { name: 'public', ip: '10.50.0.1', pages: ['/', `/schools/${ctx.schoolId}`, '/apply', '/login-applicant'], applicant: ctx.app1 },
     { name: 'system', ip: '10.50.0.2', login: ['/system', sysCreds, '/system/dashboard'],
-      pages: ['dashboard', 'schools', 'admins', 'logs', 'monitoring', 'tickets', 'team', 'school-setup', 'school-teachers', 'school-timetable'].map(p => `/system/${p}`) },
+      pages: ['dashboard', 'schools', 'admins', 'logs', 'monitoring', 'tickets', 'team', 'school-setup', 'school-teachers', 'school-timetable'].map(p => `/system/${p}`),
+      emailCheck: true },
     { name: 'admin', ip: '10.50.0.3', login: ['/login', ctx.adminCreds, '/admin'],
       sections: ['/management', ['Dashboard', 'School Setup', 'Students', 'Teachers', 'Timetable', 'Events', 'Announcements', 'Reports', 'Support']],
       pages: ['/admin', '/students', '/setup', '/timetable'] },
@@ -128,6 +129,25 @@ export async function runUiSmoke({ puppeteer, feUrl, apiUrl, outDir, ctx, sysCre
             return box.scrollWidth <= box.clientWidth + 1 ? 'ok' : `clipped: text is ${box.scrollWidth}px in a ${box.clientWidth}px badge`;
           }, role.badge);
           if (result !== 'ok') throw new Error(result);
+        });
+      }
+
+      if (role.emailCheck) {
+        await check('Monitoring → "Email setup": shows the sender and the result of a test email', async () => {
+          await page.goto(feUrl + '/system/monitoring', { waitUntil: 'domcontentloaded' }); await settle();
+          const shows = (text) => page.evaluate(t => document.body.innerText.includes(t), text);
+          if (!(await shows('Email is on: sending through Gmail as e2e-sender@example.com'))) throw new Error('email setup status not shown');
+          const box = await page.$('input[aria-label="Send a test email to"]');
+          if (!box) throw new Error('"Send a test email" box not found');
+          await box.type('nobody@example.com');
+          await Promise.all([
+            page.waitForResponse(r => r.url().endsWith('/api/system/email/test') && r.request().method() === 'POST', { timeout: 20000 }),
+            page.keyboard.press('Enter'),
+          ]);
+          // The test server's Gmail credentials are fake, so the panel must say it wasn't sent, and why.
+          await page.waitForFunction(() => document.body.innerText.includes('Not sent:'), { timeout: 5000 })
+            .catch(() => { throw new Error('no "Not sent: …" result shown'); });
+          await shot('email-check');
         });
       }
 

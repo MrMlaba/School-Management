@@ -342,8 +342,13 @@ export async function runApiFlow({ base, textPdf, aiEnabled, log = console.log }
   });
   await step('Document stats load', async () => { expect(await api('GET', '/api/document-stats', { token: ctx.admin, ip: IP.admin }), 200); });
   await step('Approve applications 1 and 2 (status emails are attempted)', async () => {
-    expect(await api('PATCH', `/api/applications/${ctx.app1.id}`, { token: ctx.admin, ip: IP.admin, body: { status: 'approved', comment: 'Welcome!' } }), 200);
+    const d = expect(await api('PATCH', `/api/applications/${ctx.app1.id}`, { token: ctx.admin, ip: IP.admin, body: { status: 'approved', comment: 'Welcome!' } }), 200);
     expect(await api('PATCH', `/api/applications/${ctx.app2.id}`, { token: ctx.admin, ip: IP.admin, body: { status: 'approved' } }), 200);
+    // The test server's Gmail credentials are fake, so the email fails, and the admin is told why.
+    assert(d.email && d.email.sent === false, `email result missing: ${JSON.stringify(d.email)}`);
+    assert(typeof d.email.error === 'string' && d.email.error.length > 0, 'no reason given');
+    assert(!d.email.error.includes('@'), `raw Resend message (may hold an address) reached the admin: ${d.email.error}`);
+    return `admin told: "${d.email.error}"`;
   });
   await step('Reject application 3', async () => {
     expect(await api('PATCH', `/api/applications/${ctx.app3.id}`, { token: ctx.admin, ip: IP.admin, body: { status: 'rejected', comment: 'Grade full' } }), 200);
@@ -804,6 +809,22 @@ export async function runApiFlow({ base, textPdf, aiEnabled, log = console.log }
     const d = expect(await api('GET', '/api/system/monitoring', { token: ctx.sys, ip: IP.sys }), 200);
     const n = (d.email?.sent || 0) + (d.email?.failed || 0); assert(n >= 4, JSON.stringify(d.email));
     return `email ${JSON.stringify(d.email)}`;
+  });
+  await step('System admin sees the email setup', async () => {
+    const d = expect(await api('GET', '/api/system/email', { token: ctx.sys, ip: IP.sys }), 200);
+    assert(d.configured === true && d.service === 'Gmail' && d.from === 'e2e-sender@example.com' && d.warning === null, JSON.stringify(d));
+  });
+  await step('A school admin cannot see or use the email tools', async () => {
+    expect(await api('GET', '/api/system/email', { token: ctx.admin, ip: IP.admin }), 401);
+    expect(await api('POST', '/api/system/email/test', { token: ctx.admin, ip: IP.admin, body: { to: 'delivered@resend.dev' } }), 401);
+  });
+  await step('Test email: a bad address is refused before anything is sent', async () => {
+    expect(await api('POST', '/api/system/email/test', { token: ctx.sys, ip: IP.sys, body: { to: 'not-an-address' } }), 400);
+  });
+  await step('Test email: reports why it was not sent (fake Gmail credentials here)', async () => {
+    const d = expect(await api('POST', '/api/system/email/test', { token: ctx.sys, ip: IP.sys, body: { to: 'nobody@example.com' } }), 200);
+    assert(d.sent === false && d.error && d.from === 'e2e-sender@example.com', JSON.stringify(d));
+    return `"${d.error}"`;
   });
   await step('System AI assistant answers (live Groq call)', async () => {
     const r = await api('POST', '/api/system/ai-chat', { token: ctx.sys, ip: IP.sys, body: { message: 'How many schools are on the platform?', history: [] } });

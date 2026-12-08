@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Box, Typography, Button, Chip, CircularProgress, ToggleButton, ToggleButtonGroup,
-  Table, TableHead, TableRow, TableCell, TableBody, TableContainer, Tooltip,
+  Table, TableHead, TableRow, TableCell, TableBody, TableContainer, Tooltip, TextField,
 } from '@mui/material';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RTooltip, ResponsiveContainer,
@@ -237,6 +237,90 @@ const DataTable = ({ columns, rows, empty, maxHeight = 420 }) => (
 const Row = ({ children }) => (
   <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>{children}</Box>
 );
+
+const StatusLine = ({ level, text }) => {
+  const s = STATUS[level];
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75 }}>
+      <s.Icon sx={{ fontSize: 16, color: s.color, mt: '2px', flexShrink: 0 }} />
+      <Typography sx={{ fontFamily: FONT, fontSize: '0.78rem', color: INK }}>{text}</Typography>
+    </Box>
+  );
+};
+
+const darkFieldSx = {
+  '& .MuiOutlinedInput-root': {
+    fontFamily: FONT, fontSize: '0.85rem', color: INK, borderRadius: '7px',
+    '& fieldset': { borderColor: BORDER },
+    '&:hover fieldset': { borderColor: INK_SOFT },
+    '&.Mui-focused fieldset': { borderColor: TEAL },
+  },
+  '& input::placeholder': { color: INK_SOFT, opacity: 1 },
+};
+
+// Is email set up (GET /api/system/email), and a button to prove it
+// (POST /api/system/email/test). Checks production's email without having to
+// create a fake application.
+const EmailCheck = () => {
+  const [setup, setSetup]     = useState(null);
+  const [to, setTo]           = useState('');
+  const [sending, setSending] = useState(false);
+  const [result, setResult]   = useState(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/system/email`, { headers: hdr() })
+      .then(res => (handleUnauthorized('system', res) || !res.ok ? null : res.json()))
+      .then(d => { if (d) setSetup(d); })
+      .catch(() => {});
+  }, []);
+
+  const send = async (e) => {
+    e.preventDefault();
+    setSending(true);
+    setResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/system/email/test`, {
+        method: 'POST',
+        headers: { ...hdr(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: to.trim() }),
+      });
+      if (handleUnauthorized('system', res)) return;
+      const d = await res.json().catch(() => ({}));
+      setResult(d.sent
+        ? { level: 'healthy', text: `Sent from ${d.from}. Check that inbox (and its spam folder).` }
+        : { level: 'critical', text: `Not sent: ${d.error || `the server responded with ${res.status}`}.` });
+    } catch {
+      setResult({ level: 'critical', text: 'Not sent: the server could not be reached.' });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const status = !setup ? null
+    : setup.warning ? { level: setup.configured ? 'warning' : 'critical', text: setup.warning }
+    : { level: 'healthy', text: `Email is on: sending through ${setup.service} as ${setup.from}.` };
+
+  return (
+    <Box sx={{ ...cardSx, mt: 2 }}>
+      <Typography sx={{ fontFamily: FONT, fontSize: '0.7rem', color: INK_SOFT, mb: 1 }}>Email setup</Typography>
+      {status && <StatusLine {...status} />}
+      <Box component="form" onSubmit={send} sx={{ display: 'flex', gap: 1, mt: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+        <TextField
+          size="small" type="email" placeholder="Send a test email to…" value={to}
+          onChange={e => setTo(e.target.value)} sx={{ ...darkFieldSx, flex: '1 1 260px' }}
+          inputProps={{ 'aria-label': 'Send a test email to' }}
+        />
+        <Button
+          type="submit" variant="outlined" size="small" disabled={sending || !to.trim()}
+          sx={{ borderColor: BORDER, color: INK, '&.Mui-disabled': { color: INK_SOFT, borderColor: BORDER } }}
+        >
+          {sending ? 'Sending…' : 'Send test email'}
+        </Button>
+      </Box>
+      {result && <Box sx={{ mt: 1.25 }}><StatusLine {...result} /></Box>}
+    </Box>
+  );
+};
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 const ROUTE_SORTS = {
@@ -527,13 +611,14 @@ const SystemMonitoringPage = () => {
             />
             <Box sx={{ height: 16 }} />
             <Row>
-              <StatTile label="Emails sent (Resend)" value={num(data.email.sent)} sub="application status emails" />
+              <StatTile label="Emails sent" value={num(data.email.sent)} sub="application status emails" />
               <StatTile
                 label="Emails failed" value={num(data.email.failed)}
-                sub="rejected by Resend or not delivered to it"
-                alert={data.email.failed > 0 ? { level: 'warning', text: 'Check RESEND_API_KEY and the sender domain' } : null}
+                sub="refused by the email service, or not set up"
+                alert={data.email.failed > 0 ? { level: 'warning', text: 'See "Email setup" below' } : null}
               />
             </Row>
+            <EmailCheck />
           </LedgerSheet>
 
           <Typography sx={{ fontFamily: FONT, fontSize: '0.7rem', color: INK_SOFT, textAlign: 'center', pb: 2 }}>

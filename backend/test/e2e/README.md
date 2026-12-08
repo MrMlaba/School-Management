@@ -37,7 +37,7 @@ The run exits with code 1 if any check fails, so CI can use it.
 - It creates a **throwaway database** called `school_e2e_test` and drops it at the end.
 - It starts its **own copy** of the backend on port 5071. That copy has
   `DATABASE_URL` set to empty, so a hosted database can never be picked up.
-- The email key is a dummy. Emails are attempted, fail quietly, and nothing is sent.
+- The Gmail credentials are fake. Emails take the real Gmail route, Google refuses the sign-in, and nothing is sent. The checks confirm the admin is told why.
 - A fresh database has no system admin, so the runner creates `e2e_root` with
   `npm run create-system-admin` (`scripts/create-system-admin.js`), the same
   way you would after rebuilding a database. It also checks that a second run
@@ -52,12 +52,12 @@ The run exits with code 1 if any check fails, so CI can use it.
 | 0 | Platform | migrations ran, `/metrics` locked, unknown routes 404 |
 | 1 | System admin onboards a school | create school + admin, duplicate names refused (409), new schools start closed |
 | 2 | Applicant applies | closed schools refused, unknown school refused, older app versions that send names still work, an ID number alone doesn't open an application |
-| 3–4 | Review and accept | admin sees only their school's applications, applicant accepts |
+| 3–4 | Review and accept | admin sees only their school's applications, admin is told when the applicant wasn't emailed, applicant accepts |
 | 5–7 | Setup, enrolment, teachers, timetable | grades, classes, subjects, enrolment creates student + parent logins |
 | 8 | Communication | announcements, events |
 | 9–11 | Teacher and student | materials (real PDF), assignments with worksheets, submissions, quizzes, marking |
 | 12–13 | Reports and parent portal | report cards, parent sees only their own children |
-| 14 | System admin | tickets, logs, overview |
+| 14 | System admin | tickets, logs, overview, email setup and test email (school admins locked out) |
 | 15 | Security | wrong tokens, wrong roles, other schools' files, teachers limited to their own classes, sign-in lockouts per account, rate limits per person |
 | 16 | Rename a school | applications follow the school by id; a new school with the old name sees nothing |
 | 17 | Clean-up actions | deletes still work |
@@ -73,6 +73,7 @@ It also:
 - clicks **View** on the teacher's attached worksheet
 - checks an applicant can find their application with ID number + email
 - checks the class badge on the teacher dashboard isn't clipped
+- sends a test email from System Admin → Monitoring and checks the panel says why it wasn't sent
 
 Each role browses from its own fake IP address, so the roles don't share a
 rate-limit budget.
