@@ -4,3 +4,4 @@ dist/
 build/
 *.log
 backend/uploads/
+backend/test/e2e/output/

@@ -71,9 +71,13 @@ The dashboard is provisioned from `grafana/dashboards/school-platform.json` and 
 
 Grafana Cloud's **Metrics Endpoint** integration scrapes a public URL for you, so you don't need to run any agent or server.
 
-1. **Render:** in the backend service's *Environment*, add `METRICS_TOKEN` with a **new** random value (don't reuse your local one), then let it redeploy. Check that it's protected:
+1. **Render:** make a **new** token for production (don't reuse your local one). This puts it straight on your clipboard, so it never appears on screen or in your terminal history output:
    ```powershell
-   curl.exe -i https://school-platform-rksx.onrender.com/metrics   # expect 401
+   node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))" | Set-Clipboard
+   ```
+   In the backend service's *Environment*, add `METRICS_TOKEN`, paste, and save. Render redeploys the service. If you need the value again later (for step 3), Render can show it on that page. Before the change, production answers `404` (endpoint off). After the deploy, check that it's on but protected:
+   ```powershell
+   curl.exe -s -o NUL -w "%{http_code}`n" https://school-platform-rksx.onrender.com/metrics   # expect 401
    ```
 2. **Grafana Cloud:** create a free account at grafana.com. It comes with one stack, which includes a hosted Prometheus and Grafana.
 3. **Add the scrape job:** *Connections → Add new connection → Metrics Endpoint*.

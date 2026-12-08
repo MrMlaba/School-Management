@@ -10,7 +10,9 @@ const multer   = require('multer');
 const path     = require('path');
 const crypto   = require('crypto');
 const pool     = require('../db');
-const { inClass, gradeInt } = require('../classScope');
+const { inClass, gradeInt, teachesClass } = require('../classScope');
+
+const NOT_YOUR_CLASS = { message: 'You can only do this for classes you teach (per the school timetable)' };
 const { trackAi } = require('../metrics');
 
 // ── File extraction helpers ───────────────────────────────────────────────────
@@ -238,6 +240,8 @@ teacherQuizRouter.post('/materials', uploadMaterial.single('file'), async (req, 
   const { title, subjectId, classId, textContent } = req.body;
   if (!title) return res.status(400).json({ message: 'Title is required' });
   try {
+    // No class = shared with every class taking the subject; a specific class must be one they teach.
+    if (classId && !(await teachesClass(pool, schoolId, teacherId, classId))) return res.status(403).json(NOT_YOUR_CLASS);
     let extracted_text = '', filename = null, originalname = null, material_type = 'text';
     if (req.file) {
       originalname   = req.file.originalname;
@@ -357,6 +361,12 @@ teacherQuizRouter.post('/quizzes', async (req, res) => {
   const schoolId  = req.teacher.schoolId;
   const { title, description, subjectId, classId, timeLimitMinutes, difficulty, questions } = req.body;
   if (!title || !questions?.length) return res.status(400).json({ message: 'Title and questions are required' });
+  try {
+    if (classId && !(await teachesClass(pool, schoolId, teacherId, classId))) return res.status(403).json(NOT_YOUR_CLASS);
+  } catch (err) {
+    console.error('[quizzes POST class check]', err);
+    return res.status(500).json({ message: 'Failed to save quiz' });
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

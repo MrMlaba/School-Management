@@ -26,7 +26,8 @@ const EMPTY_FORM = {
   imageBase64: null, logoBase64: null,
   grades:  [...ALL_GRADES],
   streams: [...ALL_STREAMS],
-  applicationsEnabled: true, applicationOpenFrom: '', applicationOpenUntil: '',
+  // New schools start closed; tick "Accepting Applications" once the school asks to open.
+  applicationsEnabled: false, applicationOpenFrom: '', applicationOpenUntil: '',
 };
 
 const fmt = (d) => d ? new Date(d).toLocaleDateString('en-ZA', { day: '2-digit', month: 'short', year: 'numeric' }) : null;

@@ -97,6 +97,8 @@ const AppShell = () => {
           <Route path="/admin-login"         element={<LoginPage />} />
           <Route path="/admin"               element={<AdminProtectedRoute><AdminPage /></AdminProtectedRoute>} />
           <Route path="/login-applicant"     element={<LoginApplicant />} />
+          {/* Status emails sent before this fix link here. */}
+          <Route path="/check-status"        element={<LoginApplicant />} />
           <Route path="/applicant-dashboard" element={<ApplicantDashboard />} />
           <Route path="/students"            element={<AdminProtectedRoute><StudentsPage /></AdminProtectedRoute>} />
           <Route path="/student-dashboard"   element={<StudentProtectedRoute><StudentDashboard /></StudentProtectedRoute>} />

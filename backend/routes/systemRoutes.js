@@ -468,8 +468,7 @@ router.get('/schools/:schoolId/report', requireSystemAdmin, async (req, res) => 
           COUNT(*) FILTER (WHERE status = 'approved') AS approved,
           COUNT(*) FILTER (WHERE status = 'rejected') AS rejected
         FROM applications a
-        JOIN schools s ON s.name = a.school
-        WHERE s.id = $1`, [sid]),
+        WHERE a.school_id = $1`, [sid]),
 
       // Login trend — last 14 days from audit_logs, grouped by day + role
       pool.query(`
@@ -548,7 +547,7 @@ router.get('/schools', requireSystemAdmin, async (req, res) => {
          COUNT(DISTINCT CASE WHEN a.status = 'rejected' THEN a.id END)     AS rejected_count
        FROM schools s
        LEFT JOIN school_admins sa ON sa.school_id = s.id AND sa.is_active = true
-       LEFT JOIN applications a ON a.school = s.name
+       LEFT JOIN applications a ON a.school_id = s.id
        GROUP BY s.id
        ORDER BY s.name`
     );
@@ -560,19 +559,47 @@ router.get('/schools', requireSystemAdmin, async (req, res) => {
   }
 });
 
+// School names must be unique, ignoring case and surrounding spaces. The
+// homepage and the apply form show schools by name, so applicants couldn't
+// tell two "Durban High" apart. Where existing data allowed it, a unique index
+// enforces the same rule (migrations/1796625600001_applications-school-id.js);
+// this check gives a clear 409 either way.
+async function schoolNameTaken(name, exceptId = null) {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM schools
+     WHERE lower(btrim(name)) = lower(btrim($1)) AND ($2::int IS NULL OR id <> $2::int)
+     LIMIT 1`,
+    [name, exceptId]
+  );
+  return rows.length > 0;
+}
+
 // POST /api/system/schools - Create new school
+// A new school starts CLOSED to applications unless the system admin ticks
+// "Accepting Applications" on the form. That switch is the system admin's
+// call, made once the school has asked (see the application-window
+// migration). The form always sent the switch and the dates, but this route
+// used to ignore them, so every new school opened immediately.
 router.post('/schools', requireSystemAdmin, async (req, res) => {
-  const { name, location, phone, email, principal, grades, streams, about, programs, sports, imageBase64, logoBase64 } = req.body;
+  const {
+    name, location, phone, email, principal, grades, streams, about, programs, sports, imageBase64, logoBase64,
+    applicationsEnabled, applicationOpenFrom, applicationOpenUntil,
+  } = req.body;
 
   if (!name?.trim() || !location?.trim()) {
     return res.status(400).json({ error: 'School name and location are required' });
   }
 
   try {
+    if (await schoolNameTaken(name)) {
+      return res.status(409).json({ error: 'School name already exists' });
+    }
+
     // Create school
     const schoolResult = await pool.query(
-      `INSERT INTO schools (name, location, phone, email, principal, grades, streams, about, programs, sports, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO schools (name, location, phone, email, principal, grades, streams, about, programs, sports, created_by,
+                            applications_enabled, application_open_from, application_open_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         name.trim(),
@@ -586,6 +613,9 @@ router.post('/schools', requireSystemAdmin, async (req, res) => {
         JSON.stringify(programs || []),
         JSON.stringify(sports || []),
         req.sysAdmin.username,
+        applicationsEnabled === true,
+        applicationOpenFrom || null,
+        applicationOpenUntil || null,
       ]
     );
 
@@ -656,8 +686,10 @@ router.patch('/schools/:schoolId', requireSystemAdmin, async (req, res) => {
     let paramIndex = 1;
 
     if (name !== undefined && name !== null) {
+      if (!String(name).trim()) return res.status(400).json({ error: 'School name cannot be empty' });
+      if (await schoolNameTaken(name, schoolId)) return res.status(409).json({ error: 'School name already exists' });
       updateFields.push(`name = $${paramIndex++}`);
-      values.push(name);
+      values.push(String(name).trim());
     }
     if (location !== undefined && location !== null) {
       updateFields.push(`location = $${paramIndex++}`);
@@ -730,6 +762,11 @@ router.patch('/schools/:schoolId', requireSystemAdmin, async (req, res) => {
       if (!result.rows[0]) {
         return res.status(404).json({ error: 'School not found' });
       }
+      // Applications are linked by school_id; their copy of the name is only
+      // for display, so keep it in step with the rename.
+      if (name !== undefined && name !== null) {
+        await pool.query('UPDATE applications SET school = $1 WHERE school_id = $2', [result.rows[0].name, schoolId]);
+      }
     } else {
       // If only updating image/logo, fetch current school
       result = await pool.query(
@@ -799,6 +836,7 @@ router.patch('/schools/:schoolId', requireSystemAdmin, async (req, res) => {
       school: updatedSchool
     });
   } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'School name already exists' });
     console.error('[PATCH /schools error]', err);
     return res.status(500).json({ error: 'Server error', details: err.message });
   }

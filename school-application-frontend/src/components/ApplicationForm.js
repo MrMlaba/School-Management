@@ -14,6 +14,7 @@ import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { saveApplicantLookup } from '../utils/applicantSession';
 
 const C = {
   navy:         '#1a3a8c',
@@ -346,23 +347,21 @@ const ApplicationForm = () => {
     localStorage.removeItem('applicationDraft');
   };
 
+  // Edit links carry the application's reference code (?edit=true&ref=...),
+  // which is also what the server needs to accept the changes.
   useEffect(() => {
     const edit = searchParams.get('edit') === 'true';
-    const id   = searchParams.get('applicationId');
-    const nid  = searchParams.get('nationalId');
-    if (edit && id) { setIsEditMode(true); loadExisting(id, nid); }
+    const ref  = searchParams.get('ref');
+    if (edit && ref) { setIsEditMode(true); loadExisting(ref); }
   }, [searchParams]);
 
-  const loadExisting = async (appId, nationalId) => {
+  const loadExisting = async (referenceCode) => {
     try {
       setLoading(true);
-      const p = new URLSearchParams();
-      if (nationalId) p.append('nationalId', nationalId);
-      if (appId)      p.append('applicationId', appId);
-      const res  = await fetch(`${API_BASE}/api/applicant-applications?${p}`);
+      const res  = await fetch(`${API_BASE}/api/applicant-applications?applicationId=${encodeURIComponent(referenceCode)}`);
       const apps = await res.json();
       if (res.ok && apps.length > 0) {
-        const app = apps.find(a => String(a.id) === String(appId));
+        const app = apps[0];
         if (app) {
           setExistingApplication(app);
           setApplicationId(app.id);
@@ -485,13 +484,23 @@ const ApplicationForm = () => {
     const fd = new FormData();
     Object.keys(form).forEach(k => { if (k!=='documents'&&k!=='schools') fd.append(k,form[k]); });
     fd.append('schools', JSON.stringify(form.schools));
+    // The server links applications by school id. Only send ids when every
+    // chosen name maps to one; otherwise it falls back to matching the names.
+    const chosenIds = form.schools.map(name => availableSchools.find(s => s.name === name)?.id);
+    if (chosenIds.every(id => id != null)) fd.append('schoolIds', JSON.stringify(chosenIds));
     form.documents.forEach(d => fd.append('documents', d.file));
     fd.append('documentTypes', JSON.stringify(form.documents.map(d=>d.type)));
+    if (isEditMode && existingApplication?.referenceCode) fd.append('referenceCode', existingApplication.referenceCode);
     try {
       const url = isEditMode ? `${API_BASE}/api/applications/${applicationId}` : `${API_BASE}/api/applications`;
       const res  = await fetch(url, { method: isEditMode?'PUT':'POST', body: fd });
       const data = await res.json();
-      if (data.success) { sessionStorage.removeItem('applicationDraft'); navigate(`/applicant-dashboard?nationalId=${encodeURIComponent(form.nationalId)}`); }
+      if (data.success) {
+        sessionStorage.removeItem('applicationDraft');
+        // Opens "My Applications" without putting the ID number in the URL.
+        saveApplicantLookup({ nationalId: form.nationalId, email: form.email });
+        navigate('/applicant-dashboard');
+      }
       else alert('Submission failed: ' + data.message);
     } catch { alert('Network error. Please try again.'); }
     finally { setLoading(false); }

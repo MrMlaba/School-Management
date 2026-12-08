@@ -6,10 +6,12 @@ import {
   InputAdornment, Alert, Divider,
 } from '@mui/material';
 import BadgeOutlinedIcon              from '@mui/icons-material/BadgeOutlined';
+import EmailOutlinedIcon              from '@mui/icons-material/EmailOutlined';
 import ConfirmationNumberOutlinedIcon from '@mui/icons-material/ConfirmationNumberOutlined';
 import SearchIcon                     from '@mui/icons-material/Search';
 import ArrowForwardIcon               from '@mui/icons-material/ArrowForward';
 import { MobileLogo, B, FF, inputSx } from '../components/LoginLayout';
+import { saveApplicantLookup } from '../utils/applicantSession';
 
 // Progress steps shown on the left panel
 const PROGRESS = [
@@ -22,18 +24,29 @@ const PROGRESS = [
 export default function LoginApplicant() {
   const navigate = useNavigate();
   const [nationalId,    setNationalId]    = useState('');
+  const [email,         setEmail]         = useState('');
   const [applicationId, setApplicationId] = useState('');
   const [error,         setError]         = useState('');
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!nationalId && !applicationId) {
-      setError('Please enter your National ID or Application ID to continue.');
+      setError('Please enter your National ID and email address, or your Application Reference ID.');
+      return;
+    }
+    if (nationalId && !email.trim()) {
+      setError('Please also enter the email address you used on your application.');
       return;
     }
     setError('');
-    if (nationalId)    navigate(`/applicant-dashboard?nationalId=${encodeURIComponent(nationalId)}`);
-    else               navigate(`/applicant-dashboard?applicationId=${encodeURIComponent(applicationId)}`);
+    if (nationalId) {
+      // Kept in this tab's sessionStorage, not the URL, so the ID number and
+      // email don't end up in browser history (see saveApplicantLookup).
+      saveApplicantLookup({ nationalId: nationalId.trim(), email: email.trim() });
+      navigate('/applicant-dashboard');
+    } else {
+      navigate(`/applicant-dashboard?applicationId=${encodeURIComponent(applicationId.trim())}`);
+    }
   };
 
   // Override left panel to add progress steps below features
@@ -131,7 +144,7 @@ export default function LoginApplicant() {
               Check Application
             </Typography>
             <Typography sx={{ fontFamily: FF, fontSize: '0.88rem', color: B.muted }}>
-              Enter your National ID or Application ID to view your status
+              Enter your National ID and email, or your Application Reference ID
             </Typography>
           </Box>
 
@@ -152,6 +165,16 @@ export default function LoginApplicant() {
                 InputProps={{ startAdornment: <InputAdornment position="start"><BadgeOutlinedIcon sx={{ color: nationalId ? B.accent : B.muted, fontSize: 18 }} /></InputAdornment> }}
                 sx={inputSx}
               />
+              <TextField
+                label="Email used on the application"
+                type="email"
+                value={email}
+                onChange={e => { setEmail(e.target.value); if (e.target.value) setApplicationId(''); setError(''); }}
+                fullWidth size="small"
+                placeholder="Yours or your parent's"
+                InputProps={{ startAdornment: <InputAdornment position="start"><EmailOutlinedIcon sx={{ color: email ? B.accent : B.muted, fontSize: 18 }} /></InputAdornment> }}
+                sx={{ ...inputSx, mt: 1.5 }}
+              />
             </Box>
 
             {/* Divider */}
@@ -167,7 +190,7 @@ export default function LoginApplicant() {
               <TextField
                 label="Application Reference ID"
                 value={applicationId}
-                onChange={e => { setApplicationId(e.target.value); if (e.target.value) setNationalId(''); setError(''); }}
+                onChange={e => { setApplicationId(e.target.value); if (e.target.value) { setNationalId(''); setEmail(''); } setError(''); }}
                 fullWidth size="small"
                 placeholder="Enter your reference number"
                 InputProps={{ startAdornment: <InputAdornment position="start"><ConfirmationNumberOutlinedIcon sx={{ color: applicationId ? B.accent : B.muted, fontSize: 18 }} /></InputAdornment> }}

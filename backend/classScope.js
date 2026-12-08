@@ -56,4 +56,17 @@ async function membersOfClass(db, schoolId, classId, studentIds) {
   return new Set(rows.map(r => r.id));
 }
 
-module.exports = { inClass, gradeInt, studentInClass, membersOfClass };
+// True when the teacher has at least one timetable slot with this class. This
+// is the rule for "teaches this class" that class lists, attendance and the
+// gradebook already use, now also applied when setting work (assignments,
+// exams, materials, quizzes), so a teacher can't post work to classes they
+// don't teach.
+async function teachesClass(db, schoolId, teacherId, classId) {
+  const { rows } = await db.query(
+    'SELECT 1 FROM timetable_slots WHERE school_id = $1 AND teacher_id = $2 AND class_id = $3 LIMIT 1',
+    [schoolId, teacherId, classId]
+  );
+  return rows.length > 0;
+}
+
+module.exports = { inClass, gradeInt, studentInClass, membersOfClass, teachesClass };

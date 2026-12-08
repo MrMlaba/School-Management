@@ -358,7 +358,7 @@ router.get('/api/system/overview', requireSystemAdmin, async (req, res) => {
   try {
     const [appStats, schoolStats, recentLogs] = await Promise.all([
       pool.query(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='pending') AS pending, COUNT(*) FILTER (WHERE status='approved') AS approved, COUNT(*) FILTER (WHERE status='rejected') AS rejected, COUNT(*) FILTER (WHERE status='accepted') AS accepted, COUNT(*) FILTER (WHERE submitted_at > NOW() - INTERVAL '24 hours') AS today FROM applications`),
-      pool.query(`SELECT s.name, s.is_active, COUNT(a.id) AS applications, COUNT(a.id) FILTER (WHERE a.status='pending') AS pending FROM schools s LEFT JOIN applications a ON a.school = s.name GROUP BY s.id ORDER BY s.name`),
+      pool.query(`SELECT s.name, s.is_active, COUNT(a.id) AS applications, COUNT(a.id) FILTER (WHERE a.status='pending') AS pending FROM schools s LEFT JOIN applications a ON a.school_id = s.id GROUP BY s.id ORDER BY s.name`),
       pool.query(`SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20`),
     ]);
     return res.json({ applications: appStats.rows[0], schools: schoolStats.rows, recentActivity: recentLogs.rows });

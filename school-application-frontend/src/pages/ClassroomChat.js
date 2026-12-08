@@ -80,10 +80,19 @@ export default function ClassroomChat() {
     } catch {}
   }, [numGrade, navigate]);
 
+  // Check for new messages every 5 s, but only while the chat is on screen.
+  // A tab left open in the background used to keep polling every 3 s, which
+  // alone used up the student's whole API allowance. When the tab comes back
+  // into view, catch up straight away.
   useEffect(() => {
     fetchMsgs();
-    const iv = setInterval(fetchMsgs, 3000);
-    return () => clearInterval(iv);
+    const iv = setInterval(() => { if (!document.hidden) fetchMsgs(); }, 5000);
+    const onVisibility = () => { if (!document.hidden) fetchMsgs(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [fetchMsgs]);
 
   /* ── Resize textarea ── */

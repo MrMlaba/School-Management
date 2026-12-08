@@ -586,8 +586,12 @@ const DashboardTab = ({ onNavigate }) => {
               {data.myClasses.map(cls => (
                 <Box key={cls.id} sx={{ display:'flex', justifyContent:'space-between', alignItems:'center', py:1.25, borderBottom:`1px solid ${C.border}` }}>
                   <Box sx={{ display:'flex', alignItems:'center', gap:1 }}>
-                    <Box sx={{ width:34, height:34, borderRadius:'8px', background:C.brand, display:'flex', alignItems:'center', justifyContent:'center' }}>
-                      <Typography sx={{ color:'#fff', fontWeight:800, fontSize:'0.78rem', fontFamily:"'IBM Plex Sans', sans-serif" }}>{cls.name}</Typography>
+                    {/* The stream has its own chip, so the badge shows "10A", not "10A Physics";
+                        it also grows with longer names instead of clipping them. */}
+                    <Box sx={{ minWidth:34, height:34, px:0.75, borderRadius:'8px', background:C.brand, display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
+                      <Typography sx={{ color:'#fff', fontWeight:800, fontSize:'0.78rem', fontFamily:"'IBM Plex Sans', sans-serif", whiteSpace:'nowrap' }}>
+                        {cls.stream && cls.name?.endsWith(` ${cls.stream}`) ? cls.name.slice(0, -(cls.stream.length + 1)) : cls.name}
+                      </Typography>
                     </Box>
                     {cls.stream && <Chip label={cls.stream} size="small" sx={{ fontSize:'0.68rem', fontWeight:700, bgcolor:'#EEF2FF', color:'#3730A3', height:18 }} />}
                   </Box>

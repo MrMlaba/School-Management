@@ -5,7 +5,6 @@ const path       = require('path');
 const crypto     = require('crypto');
 const jwt        = require('jsonwebtoken');
 const bcrypt     = require('bcrypt');
-const rateLimit  = require('express-rate-limit');
 require('dotenv').config();
 
 const pool = require('./db');
@@ -18,7 +17,7 @@ const { requireParent, resetParentCredentials, parentLogin, parentChangePassword
 const { schoolAdminTicketsRouter, systemAdminTicketsRouter } = require('./routes/supportRoutes');
 const { router: systemRouter, requireSystemAdmin: requireSystemAdminFromSystem } = require('./routes/systemRoutes');
 const { router: managementRoutes, getStudentReportData, buildReportCardHTML, htmlToPdfBuffer, getSchoolLogoUrl } = require('./routes/managementRoutes');
-const { inClass } = require('./classScope');
+const { inClass, studentInClass } = require('./classScope');
 const phase2Routes            = require('./routes/phase2Routes');
 const phase3Routes            = require('./routes/phase3Routes');
 const systemSchoolMgmtRoutes  = require('./routes/systemSchoolMgmtRoutes');
@@ -26,6 +25,8 @@ const eventsRoutes     = require('./routes/eventsRoutes');
 const { teacherQuizRouter, studentQuizRouter } = require('./routes/quizRoutes');
 const chatRoutes       = require('./routes/chatRoutes');
 const metrics          = require('./metrics');
+const limits           = require('./rateLimits');
+const { buildStatusEmail } = require('./statusEmail');
 
 const app  = express();
 const PORT = process.env.PORT || 8080;
@@ -91,29 +92,13 @@ app.use((req, res, next) => {
   next();
 });
 
-// ─── Rate limiters ────────────────────────────────────────────────────────────
-const studentLoginLimiter     = rateLimit({ windowMs: 15*60*1000, max: 15, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many login attempts. Try again in 15 minutes.' } });
-const teacherLoginLimiter     = rateLimit({ windowMs: 15*60*1000, max: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many login attempts. Try again in 15 minutes.' } });
-const schoolAdminLoginLimiter = rateLimit({ windowMs: 30*60*1000, max:  8, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many login attempts. Try again in 30 minutes.' } });
-const systemAdminLoginLimiter = rateLimit({ windowMs: 60*60*1000, max:  5, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many login attempts. Try again in 60 minutes.' } });
-const applicantLookupLimiter  = rateLimit({ windowMs: 15*60*1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many lookup attempts. Try again in 15 minutes.' } });
-const parentLoginLimiter      = rateLimit({ windowMs: 15*60*1000, max: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { success: false, message: 'Too many login attempts. Try again in 15 minutes.' } });
+// ─── Rate limiters (see rateLimits.js) ────────────────────────────────────────
+// A baseline cap for everything under /api (per signed-in person, or per IP
+// when anonymous), plus much tighter limits on sign-in forms and applicant lookups.
+app.use('/api', limits.generalApi);
 
-// Baseline cap for everything under /api — the limiters above are much
-// tighter and specific to login/lookup endpoints; this just stops a single
-// client (script, scraper, retry loop) from hammering the rest of the API,
-// which previously had no ceiling at all.
-const generalApiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: 'Too many requests. Please slow down and try again shortly.' },
-});
-app.use('/api', generalApiLimiter);
-
-app.use('/api/system/login', systemAdminLoginLimiter);
-app.use('/api/applicant-applications', applicantLookupLimiter);
+app.use('/api/system/login', limits.systemAdminSignIn);
+app.use('/api/applicant-applications', limits.applicantLookup);
 app.use(authRouter);
 
 // ─── System Admin Routes ──────────────────────────────────────────────────────
@@ -184,7 +169,7 @@ app.use('/api/setup',      requireSchoolAdmin, phase2Routes);
 app.use('/api/management', requireSchoolAdmin, phase3Routes);
 app.use('/api/management', requireSchoolAdmin, schoolAdminTicketsRouter);
 
-app.post('/api/admin-login', schoolAdminLoginLimiter, async (req, res) => {
+app.post('/api/admin-login', limits.schoolAdminSignIn, async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password)
     return res.status(400).json({ success: false, message: 'Username and password required' });
@@ -215,9 +200,9 @@ app.post('/api/admin-login', schoolAdminLoginLimiter, async (req, res) => {
   }
 });
 
-app.post('/api/teacher-login', teacherLoginLimiter, teacherLogin);
-app.post('/api/student-login', studentLoginLimiter, studentLogin);
-app.post('/api/parent-login',  parentLoginLimiter,  parentLogin);
+app.post('/api/teacher-login', limits.teacherSignIn, teacherLogin);
+app.post('/api/student-login', limits.studentSignIn, studentLogin);
+app.post('/api/parent-login',  limits.parentSignIn,  parentLogin);
 
 app.use('/api/teacher', requireTeacher, teacherRouter);
 app.post('/api/management/teachers/:id/set-credentials', requireSchoolAdmin, setTeacherCredentials);
@@ -295,47 +280,32 @@ function validateFile(file, expectedType) {
 
 // ─── Accept any valid token (school admin / student / teacher / system / parent) ─
 // Tags req.actor.role by *which* secret verified — none of these JWTs carry
-// their own role claim, so this is the only place that knows the role of a
-// token that could belong to any of the five portals.
+// their own role claim. The rate limiter needs the same answer, so both use
+// actorFromToken in rateLimits.js.
 const requireAnyAuth = (req, res, next) => {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer '))
     return res.status(401).json({ message: 'No token provided' });
-  const token = header.slice(7);
-  // These env vars are guaranteed set — the modules that own them
-  // (auth.js, studentAuth.js, teacherRoutes.js, systemRoutes.js, parentAuth.js)
-  // throw at require()-time, which happens before this handler can ever run.
-  const roleSecrets = [
-    ['school_admin', process.env.JWT_SECRET],
-    ['student',      process.env.STUDENT_JWT_SECRET],
-    ['teacher',      process.env.TEACHER_JWT_SECRET],
-    ['system_admin', process.env.SYSTEM_JWT_SECRET],
-    ['parent',       process.env.PARENT_JWT_SECRET],
-  ];
-  for (const [role, secret] of roleSecrets) {
-    try {
-      const payload = jwt.verify(token, secret);
-      req.actor = { role, ...payload };
-      return next();
-    } catch {}
-  }
-  return res.status(401).json({ message: 'Invalid or expired token' });
+  const actor = limits.actorFromToken(req);
+  if (!actor) return res.status(401).json({ message: 'Invalid or expired token' });
+  req.actor = actor;
+  next();
 };
 
 // ─── Serve uploaded documents ─────────────────────────────────────────────────
 // document_files is a flat blob store shared by several unrelated features
-// (applications, teacher materials, assignment submissions, exam scans) with
+// (applications, teacher materials, assignment worksheets and submissions, exam scans) with
 // no owner/school column of its own, so filename alone used to be the only
 // "access control" — any of the 5 JWT roles could fetch any file by name.
 // This resolves which feature/school actually owns a filename and checks the
 // requester is entitled to it before returning the bytes.
 async function resolveDocumentOwner(filename) {
   const app = await pool.query(
-    `SELECT school FROM applications, jsonb_array_elements(documents) doc
+    `SELECT school_id AS "schoolId" FROM applications, jsonb_array_elements(documents) doc
      WHERE doc->>'filename' = $1 LIMIT 1`,
     [filename]
   );
-  if (app.rows.length) return { kind: 'application', school: app.rows[0].school };
+  if (app.rows.length) return { kind: 'application', schoolId: app.rows[0].schoolId };
 
   const material = await pool.query(
     'SELECT school_id FROM teacher_materials WHERE filename = $1 LIMIT 1',
@@ -359,14 +329,25 @@ async function resolveDocumentOwner(filename) {
   );
   if (examScan.rows.length) return { kind: 'exam_scan', ...examScan.rows[0] };
 
+  // Worksheets/instructions a teacher attached to an assignment (not a
+  // student's submission — that's assignment_submissions above).
+  const worksheet = await pool.query(
+    `SELECT a.school_id AS "schoolId", a.class_id AS "classId"
+     FROM assignment_files f JOIN assignments a ON a.id = f.assignment_id
+     WHERE f.filename = $1 LIMIT 1`,
+    [filename]
+  );
+  if (worksheet.rows.length) return { kind: 'assignment_file', ...worksheet.rows[0] };
+
   return null;
 }
 
-function actorCanAccessDocument(actor, owner) {
+async function actorCanAccessDocument(actor, owner) {
   if (actor.role === 'system_admin') return true;
   switch (owner.kind) {
     case 'application':
-      return actor.role === 'school_admin' && actor.school === owner.school;
+      // By school id, not name: names can change, and used to be able to repeat.
+      return actor.role === 'school_admin' && owner.schoolId != null && actor.schoolId === owner.schoolId;
     case 'material':
       return actor.schoolId === owner.schoolId;
     case 'submission':
@@ -381,6 +362,11 @@ function actorCanAccessDocument(actor, owner) {
         (actor.role === 'teacher' && actor.schoolId === owner.schoolId) ||
         (actor.role === 'school_admin' && actor.schoolId === owner.schoolId)
       );
+    case 'assignment_file':
+      // Staff of the school, and students in the class the assignment was set for.
+      if (actor.role === 'teacher' || actor.role === 'school_admin') return actor.schoolId === owner.schoolId;
+      if (actor.role === 'student') return studentInClass(pool, owner.schoolId, actor.id, owner.classId);
+      return false;
     default:
       return false;
   }
@@ -393,7 +379,7 @@ app.get('/api/documents/:filename', requireAnyAuth, async (req, res) => {
   try {
     const owner = await resolveDocumentOwner(filename);
     if (!owner) return res.status(404).json({ success: false, message: 'File not found' });
-    if (!actorCanAccessDocument(req.actor, owner))
+    if (!(await actorCanAccessDocument(req.actor, owner)))
       return res.status(403).json({ success: false, message: 'Not authorized to access this file' });
 
     // Documents are stored as binary data in Postgres — see document_files.
@@ -1102,21 +1088,13 @@ const { Resend } = require('resend');
 const resend     = new Resend(process.env.RESEND_API_KEY);
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'noreply@yourschoolapp.co.za';
 
-async function sendStatusEmail(to, applicantName, school, status) {
+// Built in statusEmail.js (which escapes names and school names into the HTML).
+async function sendStatusEmail(to, applicantName, schoolName, status, referenceCode) {
   if (!to) return;
-  const isApproved = status === 'approved';
-  const isAccepted = status === 'accepted';
-  const isRejected = status === 'rejected';
-  const subject    = isApproved ? `Application Approved – ${school}` : isAccepted ? `Offer Accepted – ${school}` : isRejected ? `Application Outcome – ${school}` : `Application Status Update – ${school}`;
-  const portalLink = process.env.FRONTEND_URL || 'https://school-application.vercel.app';
-  const message    = isApproved
-    ? `We are pleased to inform you that your application to <strong>${school}</strong> has been <strong>approved</strong>.<br><br><a href="${portalLink}/check-status" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">Accept Your Offer</a>`
-    : isAccepted
-    ? `Thank you for accepting your offer to join <strong>${school}</strong>. Our admissions team will be in touch shortly.<br><br><a href="${portalLink}/check-status" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">View Application Status</a>`
-    : isRejected
-    ? `Thank you for your interest in <strong>${school}</strong>. After careful consideration, we regret that your application was unsuccessful.<br><br><a href="${portalLink}" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">Explore Other Schools</a>`
-    : `Your application to <strong>${school}</strong> has been updated.<br><br><a href="${portalLink}/check-status" style="display:inline-block;margin:16px 0;padding:12px 24px;background:#1a73e8;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">Check Status</a>`;
-  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#f4f6f8;font-family:Arial,sans-serif;"><table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;padding:40px 0;"><tr><td align="center"><table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;overflow:hidden;"><tr><td style="background:#1a73e8;padding:32px 40px;text-align:center;"><h1 style="margin:0;color:#fff;font-size:22px;">School Application System</h1><p style="margin:6px 0 0;color:#d0e8ff;font-size:14px;">${school}</p></td></tr><tr><td style="padding:40px;"><p style="margin:0 0 16px;font-size:16px;color:#333;">Dear <strong>${applicantName || 'Applicant'}</strong>,</p><div style="font-size:15px;color:#444;line-height:1.7;">${message}</div><hr style="border:none;border-top:1px solid #eee;margin:32px 0;"><p style="margin:0;font-size:13px;color:#888;">This is an automated message — please do not reply.</p></td></tr></table></td></tr></table></body></html>`;
+  const { subject, html } = buildStatusEmail({
+    applicantName, schoolName, status, referenceCode,
+    portalLink: process.env.FRONTEND_URL || 'https://school-application.vercel.app',
+  });
   // The Resend SDK doesn't throw when sending fails: it resolves with
   // { error } instead, so the catch below only sees unexpected crashes.
   try {
@@ -1279,18 +1257,48 @@ app.post('/api/applications', upload.array('documents', 10), async (req, res) =>
   if (typeof schools === 'string') {
     try { const p = JSON.parse(schools); schools = Array.isArray(p) ? p : [p]; } catch { schools = schools.split(',').map(s => s.trim()); }
   }
-  if (!Array.isArray(schools) || schools.length === 0)
+  // The form sends schoolIds (current app) and schools = names (older app
+  // versions still cached by the service worker send only names).
+  let schoolIds = req.body.schoolIds;
+  if (typeof schoolIds === 'string') { try { schoolIds = JSON.parse(schoolIds); } catch { schoolIds = undefined; } }
+  const useIds = Array.isArray(schoolIds) && schoolIds.length > 0;
+  if (!useIds && (!Array.isArray(schools) || schools.length === 0))
     return res.status(400).json({ success: false, message: 'At least one school must be selected' });
 
-  // Re-check applications are actually open server-side — never trust the
+  // Resolve the choice to school rows (applications are linked by school_id),
+  // then re-check applications are actually open server-side — never trust the
   // client on this. Rejects the whole submission (not a partial one) so the
   // applicant can deselect the closed school(s) and resubmit knowingly,
   // rather than silently losing part of their application.
+  let targetSchools;
   try {
-    const { rows: closedRows } = await pool.query(
-      `SELECT name FROM schools WHERE name = ANY($1::text[]) AND NOT ${APPLICATIONS_OPEN_SQL}`,
-      [schools]
-    );
+    let unresolved;
+    if (useIds) {
+      const ids = [...new Set(schoolIds.map(Number).filter(Number.isInteger))];
+      const { rows } = await pool.query(
+        `SELECT id, name, ${APPLICATIONS_OPEN_SQL} AS open FROM schools WHERE id = ANY($1::int[]) AND is_active = true`,
+        [ids]
+      );
+      targetSchools = rows;
+      unresolved = ids.length !== rows.length || ids.length === 0;
+    } else {
+      const wanted = [...new Set(schools.map(s => String(s).trim().toLowerCase()))];
+      const { rows } = await pool.query(
+        `SELECT id, name, ${APPLICATIONS_OPEN_SQL} AS open FROM schools WHERE lower(btrim(name)) = ANY($1::text[]) AND is_active = true`,
+        [wanted]
+      );
+      targetSchools = rows;
+      // Every name must match exactly one school — a name shared by two
+      // schools (possible on databases that predate unique names) is ambiguous.
+      unresolved = rows.length !== wanted.length;
+    }
+    if (unresolved) {
+      return res.status(400).json({
+        success: false,
+        message: 'One or more of the selected schools could not be found. Please refresh the page and choose again.',
+      });
+    }
+    const closedRows = targetSchools.filter(s => !s.open);
     if (closedRows.length) {
       return res.status(400).json({
         success: false,
@@ -1330,11 +1338,13 @@ app.post('/api/applications', upload.array('documents', 10), async (req, res) =>
       );
     }
     const insertedApps = [];
-    for (const school of schools) {
+    for (const school of targetSchools) {
+      // school_id is the real link; school (the name) is kept for display and
+      // follows renames (see PATCH /api/system/schools/:schoolId).
       const { rows } = await pool.query(
-        `INSERT INTO applications (national_id,first_name,last_name,date_of_birth,gender,email,phone,address,city,parent_name,parent_phone,parent_email,parent_occupation,relationship,school,grade,subject,previous_school,achievements,why_attend,emergency_contact,emergency_phone,documents,document_count,required_documents,status,comment,submitted_at,reference_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'pending','',$26,$27) RETURNING *`,
-        [nationalId,firstName,lastName,dateOfBirth||null,gender,email,phone,address,city,parentName,parentPhone,parentEmail,parentOccupation,relationship,school,grade,subject||null,previousSchool,achievements,whyAttend,emergencyContact||null,emergencyPhone||null,JSON.stringify(uploadedTypes),documents.length,JSON.stringify(requiredDocuments),new Date().toISOString(),generateReferenceCode()]
+        `INSERT INTO applications (national_id,first_name,last_name,date_of_birth,gender,email,phone,address,city,parent_name,parent_phone,parent_email,parent_occupation,relationship,school,grade,subject,previous_school,achievements,why_attend,emergency_contact,emergency_phone,documents,document_count,required_documents,status,comment,submitted_at,reference_code,school_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'pending','',$26,$27,$28) RETURNING *`,
+        [nationalId,firstName,lastName,dateOfBirth||null,gender,email,phone,address,city,parentName,parentPhone,parentEmail,parentOccupation,relationship,school.name,grade,subject||null,previousSchool,achievements,whyAttend,emergencyContact||null,emergencyPhone||null,JSON.stringify(uploadedTypes),documents.length,JSON.stringify(requiredDocuments),new Date().toISOString(),generateReferenceCode(),school.id]
       );
       insertedApps.push(toApp(rows[0]));
     }
@@ -1348,32 +1358,59 @@ app.post('/api/applications', upload.array('documents', 10), async (req, res) =>
 // ─── Get Applications ─────────────────────────────────────────────────────────
 app.get('/api/applications', requireSchoolAdmin, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM applications WHERE school = $1 ORDER BY submitted_at DESC', [req.admin.school]);
+    const { rows } = await pool.query('SELECT * FROM applications WHERE school_id = $1 ORDER BY submitted_at DESC', [req.admin.schoolId]);
     res.json(rows.map(toApp));
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
-app.get('/api/applicant-applications', async (req, res) => {
-  const { nationalId, applicationId } = req.query;
+// How applicants get back to their applications. Either:
+//   • the reference code (random; shown on their dashboard and in every status
+//     email), or
+//   • their ID number TOGETHER WITH the email address on the application
+//     (theirs or their parent's).
+// An ID number alone is not enough. SA ID numbers aren't secret: they're on
+// countless forms and start with the date of birth. Yet the full record holds
+// the home address, parent contacts and documents list, and accept/edit used
+// to trust the ID number alone.
+// POST is what the app uses, so ID numbers and emails stay out of URLs and
+// server logs; GET still works for reference-code links.
+async function lookupApplicantApplications(req, res) {
+  const src = (req.method === 'GET' ? req.query : req.body) || {};
+  const referenceCode = String(src.referenceCode || src.applicationId || '').trim().toUpperCase();
+  const nationalId    = String(src.nationalId || '').trim();
+  const email         = String(src.email || '').trim().toLowerCase();
   try {
+    if (referenceCode) {
+      // The opaque reference_code, NOT the sequential id, which anyone could count through.
+      const { rows } = await pool.query('SELECT * FROM applications WHERE reference_code = $1', [referenceCode]);
+      return res.json(rows.map(toApp));
+    }
+    if (nationalId && email) {
+      const { rows } = await pool.query(
+        `SELECT * FROM applications
+         WHERE national_id = $1 AND (lower(btrim(email)) = $2 OR lower(btrim(parent_email)) = $2)
+         ORDER BY submitted_at DESC`,
+        [nationalId, email]
+      );
+      return res.json(rows.map(toApp));
+    }
     if (nationalId) {
-      const { rows } = await pool.query('SELECT * FROM applications WHERE national_id = $1 ORDER BY submitted_at DESC', [nationalId]);
-      return res.json(rows.map(toApp));
+      return res.status(400).json({
+        success: false, code: 'EMAIL_REQUIRED',
+        message: 'For your privacy, please also enter the email address you used on your application. If you can\'t see an email box, refresh the page.',
+      });
     }
-    if (applicationId) {
-      // Looked up by the opaque reference_code, NOT the sequential id — the id
-      // is trivially enumerable (1, 2, 3...) and would otherwise let anyone
-      // pull any applicant's full record (address, parent contact, documents).
-      const { rows } = await pool.query('SELECT * FROM applications WHERE reference_code = $1', [applicationId]);
-      return res.json(rows.map(toApp));
-    }
-    res.status(400).json({ success: false, message: 'nationalId or applicationId required' });
+    res.status(400).json({ success: false, message: 'Enter your reference code, or your ID number and email address.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
-});
+}
+app.get('/api/applicant-applications', lookupApplicantApplications);
+app.post('/api/applicant-applications', lookupApplicantApplications);
+
+const VERIFY_AGAIN = 'We couldn\'t verify this application. Please open it again from "Check Application" (refresh the page if you\'ve had it open for a while).';
 
 app.patch('/api/applications/:id', requireSchoolAdmin, async (req, res) => {
   const { id } = req.params;
@@ -1383,30 +1420,32 @@ app.patch('/api/applications/:id', requireSchoolAdmin, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE applications SET status=$1, comment=COALESCE($2,comment), updated_at=NOW()
-       WHERE id=$3 AND school=$4 RETURNING *`,
-      [status, comment ?? null, id, req.admin.school]
+       WHERE id=$3 AND school_id=$4 RETURNING *`,
+      [status, comment ?? null, id, req.admin.schoolId]
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Application not found' });
-    await logAudit(pool, { actor: req.admin.username, actorRole: 'school_admin', action: `${status.toUpperCase()}_APPLICATION`, target: `${rows[0].first_name} ${rows[0].last_name}`, school: req.admin.school });
-    sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, status);
+    await logAudit(pool, { actor: req.admin.username, actorRole: 'school_admin', action: `${status.toUpperCase()}_APPLICATION`, target: `${rows[0].first_name} ${rows[0].last_name}`, school: rows[0].school, schoolId: req.admin.schoolId });
+    sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, status, rows[0].reference_code);
     res.json({ success: true, application: toApp(rows[0]) });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
 
+// Accepting an offer needs the application's reference code (which the
+// dashboard has), not the ID number, which anyone who knows the applicant may have.
 app.patch('/api/applications/:id/accept', async (req, res) => {
   const { id } = req.params;
-  const { nationalId } = req.body;
-  if (!nationalId) return res.status(400).json({ success: false, message: 'National ID is required' });
+  const referenceCode = String(req.body?.referenceCode || '').trim().toUpperCase();
+  if (!referenceCode) return res.status(400).json({ success: false, message: VERIFY_AGAIN });
   try {
     const { rows } = await pool.query(
       `UPDATE applications SET status='accepted', comment='Offer accepted by applicant', updated_at=NOW()
-       WHERE id=$1 AND national_id=$2 AND status='approved' RETURNING *`,
-      [id, nationalId]
+       WHERE id=$1 AND reference_code=$2 AND status='approved' RETURNING *`,
+      [id, referenceCode]
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Application not found, already accepted, or not approved yet' });
-    sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, 'accepted');
+    sendStatusEmail(rows[0].email, rows[0].first_name, rows[0].school, 'accepted', rows[0].reference_code);
     res.json({ success: true, application: toApp(rows[0]) });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error' });
@@ -1423,6 +1462,10 @@ app.put('/api/applications/:id', upload.array('documents', 10), async (req, res)
   try {
     const existing = await pool.query('SELECT * FROM applications WHERE id = $1', [id]);
     if (!existing.rows.length) return res.status(404).json({ success: false, message: 'Application not found' });
+    // Editing needs the reference code too, for the same reason as accepting (see above).
+    const referenceCode = String(req.body.referenceCode || '').trim().toUpperCase();
+    if (!referenceCode || existing.rows[0].reference_code !== referenceCode)
+      return res.status(403).json({ success: false, message: VERIFY_AGAIN });
     if (existing.rows[0].national_id !== nationalId)
       return res.status(403).json({ success: false, message: 'National ID does not match this application' });
     if (!['pending', 'rejected'].includes(existing.rows[0].status))
@@ -1469,11 +1512,11 @@ app.delete('/api/applications', requireSchoolAdmin, async (req, res) => {
   try {
     let result;
     if (ids === 'all') {
-      result = await pool.query('DELETE FROM applications WHERE school = $1', [req.admin.school]);
+      result = await pool.query('DELETE FROM applications WHERE school_id = $1', [req.admin.schoolId]);
     } else if (Array.isArray(ids) && ids.length > 0) {
       result = await pool.query(
-        'DELETE FROM applications WHERE id = ANY($1::int[]) AND school = $2',
-        [ids, req.admin.school]
+        'DELETE FROM applications WHERE id = ANY($1::int[]) AND school_id = $2',
+        [ids, req.admin.schoolId]
       );
     } else {
       return res.status(400).json({ success: false, message: 'No IDs provided' });
@@ -1488,8 +1531,8 @@ app.delete('/api/applications', requireSchoolAdmin, async (req, res) => {
 app.delete('/api/applications/:id', requireSchoolAdmin, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      'SELECT id FROM applications WHERE id = $1 AND school = $2',
-      [req.params.id, req.admin.school]
+      'SELECT id FROM applications WHERE id = $1 AND school_id = $2',
+      [req.params.id, req.admin.schoolId]
     );
     if (!rows.length) return res.status(404).json({ success: false, message: 'Application not found' });
     await pool.query('DELETE FROM applications WHERE id = $1', [req.params.id]);
@@ -1502,7 +1545,7 @@ app.delete('/api/applications/:id', requireSchoolAdmin, async (req, res) => {
 
 app.get('/api/document-stats', requireSchoolAdmin, async (req, res) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM applications WHERE school = $1', [req.admin.school]);
+    const { rows } = await pool.query('SELECT * FROM applications WHERE school_id = $1', [req.admin.schoolId]);
     const stats = { totalApplications: rows.length, applicationsWithDocuments: rows.filter(a => a.documents?.length > 0).length, averageDocumentsPerApp: 0, documentTypeBreakdown: { id: 0, removal: 0, gradeResult: 0, gradeReport: 0, additional: 0 }, gradeBreakdown: {} };
     let totalDocs = 0;
     rows.forEach(a => {
@@ -1520,8 +1563,8 @@ app.get('/api/document-stats', requireSchoolAdmin, async (req, res) => {
 
 app.get('/api/students', requireSchoolAdmin, async (req, res) => {
   try {
-    let query    = 'SELECT * FROM applications WHERE school = $1 AND status = $2';
-    const params = [req.admin.school, 'accepted'];
+    let query    = 'SELECT * FROM applications WHERE school_id = $1 AND status = $2';
+    const params = [req.admin.schoolId, 'accepted'];
     if (req.query.recent) query += " AND submitted_at >= NOW() - INTERVAL '7 days'";
     query += ' ORDER BY submitted_at DESC';
     const { rows } = await pool.query(query, params);

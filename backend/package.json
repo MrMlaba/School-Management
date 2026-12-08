@@ -6,7 +6,10 @@
     "start": "node server.js",
     "migrate": "node migrate.js",
     "migrate:create": "node-pg-migrate create --migration-file-language js",
-    "test": "node --test test/*.test.js"
+    "create-system-admin": "node scripts/create-system-admin.js",
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e/run.mjs",
+    "test:e2e:ui": "node test/e2e/run.mjs --ui"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

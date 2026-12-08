@@ -10,7 +10,19 @@ const jwt               = require('jsonwebtoken');
 const bcrypt            = require('bcrypt');
 const pool              = require('../db');
 const { logAudit }      = require('../auth');
-const { inClass, studentInClass, membersOfClass } = require('../classScope');
+const { inClass, studentInClass, membersOfClass, teachesClass } = require('../classScope');
+
+const NOT_YOUR_CLASS = { message: 'You can only do this for classes you teach (per the school timetable)' };
+
+// For edits: moving existing work to another class needs the teacher to teach
+// that class; keeping it in the class it's already in is always allowed (the
+// timetable may have changed since it was created).
+async function mayMoveToClass(table, id, teacherId, schoolId, classId) {
+  const { rows } = await pool.query(`SELECT class_id FROM ${table} WHERE id = $1 AND teacher_id = $2`, [id, teacherId]);
+  if (!rows.length) return 'missing';
+  if (String(rows[0].class_id) === String(classId)) return 'ok';
+  return (await teachesClass(pool, schoolId, teacherId, classId)) ? 'ok' : 'forbidden';
+}
 const multer  = require('multer');
 const path    = require('path');
 const crypto  = require('crypto');
@@ -167,11 +179,16 @@ const login = async (req, res) => {
 
 // ── Change password ──────────────────────────────────────────────────────────
 router.post('/change-password', async (req, res) => {
-  const { currentPassword, newPassword } = req.body;
-  if (!newPassword || newPassword.length < 8)
+  const { currentPassword, newPassword } = req.body || {};
+  // Checked up front: bcrypt.compare throws on a missing value, which used to
+  // surface as a 500 "Server error" instead of telling the teacher what's wrong.
+  if (typeof currentPassword !== 'string' || !currentPassword)
+    return res.status(400).json({ message: 'Current password is required' });
+  if (typeof newPassword !== 'string' || newPassword.length < 8)
     return res.status(400).json({ message: 'New password must be at least 8 characters' });
   try {
     const { rows } = await pool.query('SELECT password_hash FROM teachers WHERE id = $1', [req.teacher.id]);
+    if (!rows[0]?.password_hash) return res.status(401).json({ message: 'Current password is incorrect' });
     const valid = await bcrypt.compare(currentPassword, rows[0].password_hash);
     if (!valid) return res.status(401).json({ message: 'Current password is incorrect' });
     const hash = await bcrypt.hash(newPassword, 10);
@@ -533,6 +550,7 @@ router.put('/term-weights', async (req, res) => {
     return res.status(400).json({ message: 'Assignment weight and exam weight must be between 0 and 100 and add up to 100' });
 
   try {
+    if (!(await teachesClass(pool, schoolId, req.teacher.id, classId))) return res.status(403).json(NOT_YOUR_CLASS);
     await ensureSupportTables();
     await pool.query(
       `INSERT INTO term_weights (school_id, class_id, subject_id, term_id, assignment_weight, exam_weight)
@@ -646,6 +664,7 @@ router.post('/assignments', async (req, res) => {
     if (!cls.length) return res.status(404).json({ message: 'Class not found' });
     const { rows: subj } = await pool.query('SELECT id FROM school_subjects WHERE id = $1 AND school_id = $2', [subjectId, schoolId]);
     if (!subj.length) return res.status(404).json({ message: 'Subject not found' });
+    if (!(await teachesClass(pool, schoolId, teacherId, classId))) return res.status(403).json(NOT_YOUR_CLASS);
     const { rows } = await pool.query(
       `INSERT INTO assignments (school_id, class_id, subject_id, teacher_id, title, description, due_date, total_marks, academic_year_id, term_id, weight)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
@@ -685,6 +704,9 @@ router.patch('/assignments/:id', async (req, res) => {
     if (!cls.length) return res.status(404).json({ message: 'Class not found' });
     const { rows: subj } = await pool.query('SELECT id FROM school_subjects WHERE id = $1 AND school_id = $2', [subjectId, schoolId]);
     if (!subj.length) return res.status(404).json({ message: 'Subject not found' });
+    const move = await mayMoveToClass('assignments', req.params.id, teacherId, schoolId, classId);
+    if (move === 'missing') return res.status(404).json({ message: 'Assignment not found' });
+    if (move === 'forbidden') return res.status(403).json(NOT_YOUR_CLASS);
     const { rows } = await pool.query(
       `UPDATE assignments SET class_id=$1, subject_id=$2, title=$3, description=$4, due_date=$5,
               total_marks=$6, academic_year_id=$7, term_id=$8, weight=$9
@@ -964,6 +986,7 @@ router.post('/exams', async (req, res) => {
     if (!cls.length) return res.status(404).json({ message: 'Class not found' });
     const { rows: subj } = await pool.query('SELECT id FROM school_subjects WHERE id = $1 AND school_id = $2', [subjectId, schoolId]);
     if (!subj.length) return res.status(404).json({ message: 'Subject not found' });
+    if (!(await teachesClass(pool, schoolId, teacherId, classId))) return res.status(403).json(NOT_YOUR_CLASS);
     const { rows } = await pool.query(
       `INSERT INTO exams (school_id, class_id, subject_id, teacher_id, title, exam_date, total_marks, type, academic_year_id, term_id, weight)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
@@ -988,6 +1011,9 @@ router.patch('/exams/:id', async (req, res) => {
     if (!cls.length) return res.status(404).json({ message: 'Class not found' });
     const { rows: subj } = await pool.query('SELECT id FROM school_subjects WHERE id = $1 AND school_id = $2', [subjectId, schoolId]);
     if (!subj.length) return res.status(404).json({ message: 'Subject not found' });
+    const move = await mayMoveToClass('exams', req.params.id, teacherId, schoolId, classId);
+    if (move === 'missing') return res.status(404).json({ message: 'Exam not found' });
+    if (move === 'forbidden') return res.status(403).json(NOT_YOUR_CLASS);
     const { rows } = await pool.query(
       `UPDATE exams SET class_id=$1, subject_id=$2, title=$3, exam_date=$4, total_marks=$5, type=$6,
               academic_year_id=$7, term_id=$8, weight=$9

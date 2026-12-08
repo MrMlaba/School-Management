@@ -1,6 +1,7 @@
 import API_BASE from '../config';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
+import { loadApplicantLookup } from '../utils/applicantSession';
 import {
   Box,
   Typography,
@@ -134,21 +135,31 @@ const ApplicantDashboard = () => {
   const [selectedApplication, setSelectedApplication] = useState(null);
   const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
 
-  const nationalId    = searchParams.get('nationalId');
+  // A reference code in the link (from a status email or "Option B"), or else
+  // the ID number + email saved by the Check Application page or after applying.
   const applicationId = searchParams.get('applicationId');
 
   const fetchApplications = useCallback(async () => {
     try {
-      const params = new URLSearchParams();
-      if (nationalId)    params.append('nationalId', nationalId);
-      if (applicationId) params.append('applicationId', applicationId);
-
-      const response = await fetch(`${API_BASE}/api/applicant-applications?${params}`);
+      let response;
+      if (applicationId) {
+        response = await fetch(`${API_BASE}/api/applicant-applications?applicationId=${encodeURIComponent(applicationId)}`);
+      } else {
+        const lookup = loadApplicantLookup();
+        if (!lookup) {
+          setError('Please enter your ID number and email address, or your reference code, to see your applications.');
+          return;
+        }
+        response = await fetch(`${API_BASE}/api/applicant-applications`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(lookup),
+        });
+      }
       const data = await response.json();
 
       if (response.ok) {
         setApplications(data);
-        if (nationalId) sessionStorage.setItem('nationalId', nationalId);
       } else {
         setError(data.message || 'Failed to fetch applications');
       }
@@ -157,19 +168,21 @@ const ApplicantDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [nationalId, applicationId]);
+  }, [applicationId]);
 
   useEffect(() => { fetchApplications(); }, [fetchApplications]);
 
+  // Accepting needs the application's reference code (it came with the
+  // record above); the ID number alone is no longer accepted by the server.
   const handleAcceptOffer = async (appId) => {
     setUpdating(prev => ({ ...prev, [appId]: true }));
-    const storedNationalId = nationalId || sessionStorage.getItem('nationalId');
+    const app = applications.find(a => a.id === appId);
 
     try {
       const response = await fetch(`${API_BASE}/api/applications/${appId}/accept`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nationalId: storedNationalId }),
+        body: JSON.stringify({ referenceCode: app?.referenceCode }),
       });
       const data = await response.json();
       if (response.ok) {
@@ -185,7 +198,7 @@ const ApplicantDashboard = () => {
   };
 
   const handleEditApplication = (application) => {
-    const params = new URLSearchParams({ edit: 'true', applicationId: application.id, nationalId: application.nationalId });
+    const params = new URLSearchParams({ edit: 'true', ref: application.referenceCode });
     navigate(`/apply?${params.toString()}`);
   };
 
@@ -256,8 +269,11 @@ const ApplicantDashboard = () => {
             <AssignmentIcon sx={{ fontSize: 48, color: C.border, mb: 2 }} />
             <Typography sx={{ fontSize: 17, fontWeight: 600, color: C.navy }}>No applications found</Typography>
             <Typography sx={{ fontSize: 14, color: C.slateLight, mt: 1 }}>
-              Please verify your National ID or Application ID and try again.
+              Check your ID number and email address, or use the reference code from your emails.
             </Typography>
+            <Button onClick={() => navigate('/login-applicant')} variant="outlined" sx={{ mt: 2.5, textTransform: 'none', borderRadius: '8px' }}>
+              Check Application
+            </Button>
           </Card>
         ) : (
           <Grid container spacing={2.5}>

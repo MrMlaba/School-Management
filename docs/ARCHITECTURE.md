@@ -29,7 +29,7 @@ flowchart TB
         direction TB
         subgraph PIPE["🧱 Express 5 request pipeline"]
             direction LR
-            CORS["🌐 CORS<br/>allow-list"] --> GATE["⏳ dbReady gate<br/>503 until migrated"] --> RL["🚦 Rate limits<br/>300/15 min + per-login"] --> JWT["🔐 JWT guard<br/>5 secrets, 1 per role"]
+            CORS["🌐 CORS<br/>allow-list"] --> GATE["⏳ dbReady gate<br/>503 until migrated"] --> RL["🚦 Rate limits<br/>per person / per IP + per-login"] --> JWT["🔐 JWT guard<br/>5 secrets, 1 per role"]
         end
         subgraph ROUTES["🛣️ API routes"]
             direction LR
@@ -106,7 +106,7 @@ flowchart TB
 |---|---|---|
 | ▲ Frontend | React 19, React Router v7, MUI v7, Recharts, service worker | [`school-application-frontend/`](../school-application-frontend/) |
 | ☁️ Backend | Node 20, Express 5, Docker image with Chromium | [`backend/server.js`](../backend/server.js), [`backend/routes/`](../backend/routes/) |
-| 🔐 Auth | JWT with one secret per role, bcrypt, express-rate-limit | [`backend/auth.js`](../backend/auth.js), role guards in each route module |
+| 🔐 Auth | JWT with one secret per role, bcrypt, express-rate-limit | [`backend/auth.js`](../backend/auth.js), [`backend/rateLimits.js`](../backend/rateLimits.js), role guards in each route module |
 | 🐘 Database | PostgreSQL via `pg`, schema managed by node-pg-migrate | [`backend/db-config.js`](../backend/db-config.js), [`backend/migrations/`](../backend/migrations/) |
 | 🤖 AI | Groq (gpt-oss models) and Google Gemini | [`backend/routes/quizRoutes.js`](../backend/routes/quizRoutes.js), [`backend/routes/systemRoutes.js`](../backend/routes/systemRoutes.js) |
 | ✉️ Email | Resend | [`backend/server.js`](../backend/server.js) |
@@ -131,7 +131,7 @@ Each role has its own login route, signing secret and sessionStorage key. A toke
 2. 🧱 The request goes through the pipeline in order:
    - CORS checks it came from an allowed origin.
    - The `dbReady` gate checks migrations have finished.
-   - The rate limiter counts it.
+   - The rate limiter counts it against this teacher's own budget, keyed by the verified token rather than the school's shared IP (see `rateLimits.js`).
    - `requireTeacher` checks the JWT against `TEACHER_JWT_SECRET` and reads `schoolId` from it.
 3. 📎 multer keeps the uploaded file in memory, and 📖 pdf-parse turns it into text.
 4. 🤖 / ✨ The text goes to Groq or Gemini. When both keys are set, they take turns per request.

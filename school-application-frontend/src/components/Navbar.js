@@ -13,6 +13,7 @@ import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import PersonIcon from '@mui/icons-material/Person';
 import SchoolIcon from '@mui/icons-material/School';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { clearApplicantLookup } from '../utils/applicantSession';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useTheme } from '@mui/material/styles';
 
@@ -136,7 +137,7 @@ const Navbar = () => {
     navigate('/');
   };
   const handleStudentLogout = () => {
-    sessionStorage.removeItem('nationalId');
+    clearApplicantLookup();
     setIsStudent(false);
     setMobileMenuAnchor(null);
     navigate('/');

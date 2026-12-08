@@ -136,7 +136,6 @@ router.patch('/application-period', async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.get('/pending-enrollment', async (req, res) => {
-  const schoolName = req.admin.school;
   const schoolId   = req.admin.schoolId;
   try {
     const { rows } = await pool.query(
@@ -147,10 +146,10 @@ router.get('/pending-enrollment', async (req, res) => {
               a.parent_phone AS "parentPhone", a.parent_email AS "parentEmail",
               a.relationship, a.updated_at AS "updatedAt"
        FROM applications a
-       WHERE a.school = $1 AND a.status = 'accepted'
-         AND NOT EXISTS (SELECT 1 FROM enrolled_students es WHERE es.application_id = a.id AND es.school_id = $2)
+       WHERE a.school_id = $1 AND a.status = 'accepted'
+         AND NOT EXISTS (SELECT 1 FROM enrolled_students es WHERE es.application_id = a.id AND es.school_id = $1)
        ORDER BY a.updated_at DESC`,
-      [schoolName, schoolId]
+      [schoolId]
     );
     res.json(rows);
   } catch (err) {
@@ -313,7 +312,6 @@ router.post('/students/allocate-classes', async (req, res) => {
 });
 
 router.post('/enroll', async (req, res) => {
-  const schoolName = req.admin.school;
   const schoolId   = req.admin.schoolId;
   const adminId    = req.admin.id;
   const { applicationId, notes } = req.body;
@@ -321,7 +319,7 @@ router.post('/enroll', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { rows: apps } = await client.query(`SELECT * FROM applications WHERE id = $1 AND school = $2 AND status = 'accepted'`, [applicationId, schoolName]);
+    const { rows: apps } = await client.query(`SELECT * FROM applications WHERE id = $1 AND school_id = $2 AND status = 'accepted'`, [applicationId, schoolId]);
     if (!apps.length) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Application not found or not accepted.' }); }
     const app = apps[0];
     const { rows: existing } = await client.query(`SELECT id FROM enrolled_students WHERE application_id = $1 AND school_id = $2`, [applicationId, schoolId]);
@@ -365,14 +363,13 @@ router.post('/enroll', async (req, res) => {
 });
 
 router.get('/enrollment-stats', async (req, res) => {
-  const schoolName = req.admin.school;
   const schoolId   = req.admin.schoolId;
   try {
     const { rows } = await pool.query(
-      `SELECT (SELECT COUNT(*) FROM enrolled_students WHERE school_id=$2 AND is_active=true) AS "totalEnrolled",
-              (SELECT COUNT(*) FROM applications a WHERE a.school=$1 AND a.status='accepted' AND NOT EXISTS (SELECT 1 FROM enrolled_students es WHERE es.application_id=a.id AND es.school_id=$2)) AS "pendingEnrollment",
-              (SELECT COUNT(*) FROM parents WHERE school_id=$2) AS "totalParents"`,
-      [schoolName, schoolId]
+      `SELECT (SELECT COUNT(*) FROM enrolled_students WHERE school_id=$1 AND is_active=true) AS "totalEnrolled",
+              (SELECT COUNT(*) FROM applications a WHERE a.school_id=$1 AND a.status='accepted' AND NOT EXISTS (SELECT 1 FROM enrolled_students es WHERE es.application_id=a.id AND es.school_id=$1)) AS "pendingEnrollment",
+              (SELECT COUNT(*) FROM parents WHERE school_id=$1) AS "totalParents"`,
+      [schoolId]
     );
     res.json(rows[0]);
   } catch (err) {
